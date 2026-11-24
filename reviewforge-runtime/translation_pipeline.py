@@ -159,6 +159,15 @@ def identifier_fragment(source,candidate):
     return before==after and (before=='Research Square v' or abbreviation_only(before))
 
 
+def scientific_unit_fragment(text):
+    """SI symbols and labelled mass units only; never ordinary English prose."""
+    unit=r'(?:kg|mg|ug|µg|μg|g|mL|L|mmol|mol|min|h|s)'
+    return bool(re.search(r'\b'+unit+r'\b',text)) and bool(re.fullmatch(r'(?:'+unit+r'|[XSPOCN]|[\s,;/():.+−-])+',text))
+
+
+UNIT_SPAN=re.compile(r'(?<![A-Za-z])(?:kg|mg|ug|g|mL|L|mmol|mol|min|h|s|[XSPOCN])(?:[\s,;/():.+−-]+(?:kg|mg|ug|g|mL|L|mmol|mol|min|h|s|[XSPOCN])){2,}(?![A-Za-z])')
+
+
 def validate_unit(source, candidate):
     if not isinstance(candidate, str) or not candidate.strip():
         return False, 'Empty translation'
@@ -172,13 +181,31 @@ def validate_unit(source, candidate):
     if re.search(r'[\\{}$&\d]|```', prose):
         return False, 'Translation introduced TeX syntax'
     original = TOKEN.sub('', source)
+    pairs=list(zip(TOKEN.split(source),TOKEN.split(candidate)))
+    unchanged_units=[]
+    language_pairs=[]
+    for before,after in pairs:
+        is_unit=scientific_unit_fragment(before)
+        if is_unit and re.sub(r'\s+','',before)!=re.sub(r'\s+','',after):
+            return False, 'Scientific unit symbols changed'
+        unchanged_units.append(is_unit)
+        old_units=Counter(re.sub(r'\s+','',m.group()) for m in UNIT_SPAN.finditer(before) if scientific_unit_fragment(m.group()))
+        new_units=Counter(re.sub(r'\s+','',m.group()) for m in UNIT_SPAN.finditer(after) if scientific_unit_fragment(m.group()))
+        if old_units and old_units!=new_units:return False, 'Scientific unit symbols changed'
+        def language_only(text):
+            return UNIT_SPAN.sub(lambda m:' ' if re.sub(r'\s+','',m.group()) in old_units else m.group(),text)
+        language_pairs.append((language_only(before),language_only(after)))
+    if scientific_unit_fragment(original) and re.sub(r'\s+','',original)==re.sub(r'\s+','',prose):
+        return True, ''
     if not TOKEN.search(source) and identifier_fragment(original,prose):
         return True, ''
     if re.search(r'[A-Za-z]{2,}', original) and not re.search(r'[\u3400-\u9fff]', prose) and not identifier_fragment(original,prose):
         return False, 'English text has no Chinese translation'
-    if re.search(r'(?:\b[A-Za-z][A-Za-z-]*[ ,;:]*){12,}', prose):
+    language_prose=''.join(' ' if same else after for (_,after),same in zip(language_pairs,unchanged_units))
+    if re.search(r'(?:\b[A-Za-z][A-Za-z-]*[ ,;:]*){12,}', language_prose):
         return False, 'Long untranslated English span'
-    for before, after in zip(TOKEN.split(source), TOKEN.split(candidate)):
+    for (before, after),same_unit in zip(language_pairs,unchanged_units):
+        if same_unit:continue
         words = re.findall(r'\b[A-Za-z]{2,}\b', before)
         if words and not re.search(r'[\u3400-\u9fff]', after) and not identifier_fragment(before,after):
             return False, 'Untranslated prose between protected tokens'
