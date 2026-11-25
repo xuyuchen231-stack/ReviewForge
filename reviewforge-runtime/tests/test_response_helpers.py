@@ -17,5 +17,16 @@ class ResponseTests(unittest.TestCase):
  def test_semicolon_property_separator_preserves_translation(self):
   value,repair=parse_json_response('{\n"translations":[{\n"id":"a",\n"text";"科学原文；保留"}]}')
   self.assertEqual(value['translations'][0]['text'],'科学原文；保留');self.assertTrue(repair)
+ def test_unescaped_tex_in_issue_is_recovered_without_changing_status(self):
+  value,repair=parse_json_response(r'{"meaning_preserved":false,"issues":["coefficient $\gamma$ mismatch"]}')
+  self.assertFalse(value['meaning_preserved']);self.assertEqual(value['issues'],[r'coefficient $\gamma$ mismatch']);self.assertTrue(repair)
+ def test_single_final_json_fence_after_unstructured_text(self):
+  self.assertEqual(parse_json_response('Unstructured analysis\n```json\n{"accept":false}\n```'),({'accept':False},True))
+ def test_two_structured_answers_are_ambiguous(self):
+  with self.assertRaises(ValueError):parse_json_response('{"accept":false}\n```json\n{"accept":true}\n```')
+ def test_structured_prefix_with_extra_prose_is_ambiguous(self):
+  with self.assertRaises(ValueError):parse_json_response('{"accept":false}\nAnalysis\n```json\n{"accept":true}\n```')
+ def test_structured_suffix_is_ambiguous(self):
+  with self.assertRaises(ValueError):parse_json_response('Analysis\n```json\n{"accept":true}\n```\n{"accept":false}')
 
 if __name__=='__main__':unittest.main()
