@@ -16,5 +16,11 @@ class SIUnitsTests(unittest.TestCase):
   self.assertFalse(validate_unit(text,'模型 '+text)[0])
  def test_protected_math_order_still_checked(self):
   self.assertFalse(validate_unit('g RFPROTECT000001TOKEN L RFPROTECT000002TOKEN','g RFPROTECT000002TOKEN L RFPROTECT000001TOKEN')[0])
+ def test_literal_species_name_is_not_untranslated_prose(self):
+  self.assertTrue(validate_unit('Penicillium chrysogenum','Penicillium chrysogenum')[0])
+ def test_species_cannot_change(self):
+  self.assertFalse(validate_unit('Penicillium chrysogenum','Penicillium rubens')[0])
+ def test_ordinary_two_word_prose_still_needs_translation(self):
+  self.assertFalse(validate_unit('process response','process response')[0])
 
 if __name__=='__main__':unittest.main()

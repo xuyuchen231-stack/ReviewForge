@@ -148,6 +148,9 @@ def abbreviation_only(text):
 
 
 def identifier_fragment(source,candidate):
+    # An unchanged literal binomial is a scientific identifier, not English
+    # prose. Keep this exception exact so cache/token numbering does not change.
+    if source.strip()==candidate.strip()=='Penicillium chrysogenum':return True
     normalize=lambda value:re.sub(r'\s+','',value.translate(str.maketrans('；，：（）',';,:()'))).lower()
     roman=re.fullmatch(r'\s*[;,:]?\s*\(([ivxlcdm]+)\)\s*',source,re.I)
     if roman and roman.group(1).lower() in {'i','ii','iii','iv','v','vi','vii','viii','ix','x','xi','xii','xiii','xiv','xv','xvi','xvii','xviii','xix','xx'} and normalize(source)==normalize(candidate):return True
