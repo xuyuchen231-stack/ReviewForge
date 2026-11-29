@@ -1,5 +1,43 @@
 # ReviewForge — Windows local autonomous academic review editor
 
+## Checkpointed LaTeX translation
+
+The LaTeX delivery routes use checkpointed complete-unit English-to-Chinese
+translation by default. This is separate from the original Markdown `run.py`
+workflow described below. Resume the existing manuscript's normal delivery
+command; a translation failure does not require another scientific reconstruction.
+
+The route protects equations, quantities, identifiers and citations, independently
+checks complete bilingual pairs, and reuses matching approved units. It handles
+saved-response format errors locally before another model request. For omitted
+fixed-slot spans, valid source-bound spans are retained and only missing or
+defective spans are repaired within the remaining allowance. Unambiguous MSE/RMSE
+term confusion is corrected before ordinary independent review; mixed-metric
+claims are not changed by a global replacement.
+
+Whole-unit writing and fixed-slot recovery share **two total drafts and two total
+bilingual reviews per unit**, persisted across restart and upgrade. Legacy recovery
+arrays count toward those totals. There is no extra recovery allowance. An
+exhausted unit stays unresolved unless a valid approved version can be restored.
+
+Reusable approval records are exported and discovered within the workspace. Reuse
+requires the same source values, translation context and Chinese content, an actual
+independent passing response, and no later conflicting verdict for that pair.
+New runs need neither a manuscript-specific recovery file nor an old final-audit
+report. Known defective historical versions remain blocked; edits require review
+within existing unused capacity.
+
+`RF_TRANSLATION_PIPELINE=legacy` selects the prior implementation for compatibility.
+It must not obtain a fresh budget or relabel unresolved work as complete. The
+default route supports configured BYO API clients; a TokenHarbor free primary
+retains a free-only backup/model-override policy.
+
+Inspect reports and the append-only request journal for the actual outcome.
+Parsing success, a test fixture or a PDF build alone does not prove scientific
+quality. Delivery requires current complete bilingual content and PDF/layout/visual
+checks. See the skill's
+[bounded bilingual execution contract](../reviewforge/references/bounded-execution.md#bilingual-translation-and-repair).
+
 ## Quick start (Windows)
 
 1. Install Python 3.10+ and Git. Extract this ZIP.

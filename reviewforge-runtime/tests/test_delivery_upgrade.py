@@ -100,9 +100,12 @@ Model results \citep[see]{key} with $x=2$.
     def test_translation_preserves_layout_and_title_is_not_hardcoded(self):
         tex = '\\documentclass[11pt,onecolumn]{article}\n\\title{Battery models}\n\\begin{document}\n\\section{Methods}\nModel results.\n\\end{document}'
         def translate(api, system, payload, **kw):
-            text = payload.get('text', payload.get('body', ''))
-            return text.replace('Battery models', '电池模型').replace('Methods', '方法').replace('Model results.', '模型结果。')
-        with tempfile.TemporaryDirectory() as tmp, patch.object(rf, 'client_chat', side_effect=translate):
+            if kw.get('role')=='reviewer':return '\n'.join(u['id']+' 1111 -' for u in payload['units'])
+            if 'sequence' in payload:
+                import json
+                return json.dumps({'segments':[{'id':k,'text':v.replace('Methods','方法').replace('Model results.','模型结果。')} for row in payload['sequence'] for k,v in row.items() if k in payload['requested_ids']]})
+            return ''.join('<u id="'+u['id']+'">'+u['text'].replace('Battery models','电池模型').replace('Methods','方法').replace('Model results.','模型结果。')+'</u>' for u in payload['units'])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(rf, 'client_chat', side_effect=translate), patch.dict('os.environ',{'RF_TRANSLATION_PIPELINE':'bounded'}):
             result = rf.generate_chinese_body(None, tex, [], Path(tmp))
             self.assertIn('[11pt,onecolumn]', result)
             self.assertIn('电池模型', result)

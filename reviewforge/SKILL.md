@@ -193,6 +193,32 @@ For fermentation hybrid-modeling reviews, distinguish in-distribution trajectory
 
 Write publication-ready scholarly prose. Remove defensive disclaimers, apologies, self-justifying commentary, writing-process notes, and generic caveats from the manuscript. Retain meaningful limitations and uncertainty as concise, specific scientific analysis supported by evidence. Keep evidence warnings, review decisions and tool limitations in separate audit reports, never in the article body. Use the project's configured writer and reviewer models; keep provider/model choices in runtime configuration. Never embed API secrets in a skill.
 
+## Bilingual translation and repair
+
+After the English source is stable, use the runtime's default checkpointed
+bilingual route. Translate complete units while retaining exact equations,
+quantities, identifiers and citations. Do not restart scientific reconstruction
+because translation or response formatting failed.
+
+Reuse a prior translation only when its original source values, context, complete
+Chinese text and actual independent passing response still match, with no later
+conflicting decision for that pair. A cache flag or an old completion report is
+insufficient. Keep known defective historical versions blocked; changed text is
+pending until independently reviewed. Reuse does not mean the model newly fixed it.
+
+Normal writing and fixed-slot recovery share the same persisted total of two
+translation drafts and two bilingual reviews per unit; old recovery counters still
+count. Recover saved response formatting before purchasing another request. Repair
+only missing or defective spans within the remaining allowance, then check the
+complete pair. Never grant another allowance, reset counters or weaken fidelity
+checks to obtain completion. Unresolved work stays unresolved.
+
+Use source-scoped terminology checks for MSE versus RMSE. An unambiguous wording
+correction must still receive the ordinary independent review; mixed metrics and
+changed scientific meanings cannot be resolved by a global replacement. See
+[bounded execution](references/bounded-execution.md#bilingual-translation-and-repair)
+for response recovery, reuse and validation requirements.
+
 ## Legacy ReviewForge v4 + Light-skills compatibility
 
 Only for a workspace explicitly using legacy v4, use its existing ReviewForge v4 Runtime. Do not migrate a current major-revision workspace backwards. It retains v3 configuration and starts through `start_review_v4_9h.bat` after `setup_secret.bat`, `check_connection.bat`, and import of the complete manuscript as `workspace/original.tex`. Use `resume_review_v4.bat` to resume.

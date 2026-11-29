@@ -118,3 +118,94 @@ complete CURRENT candidate and exact diff evidence. Bind inherited checks and th
 new judgment to the same candidate hash; any observed scientific conflict blocks
 acceptance. Preserve the original rejection and all receipts. This is not approval
 by code or a reason to weaken or repeat reviews until one happens to pass.
+
+
+## Bilingual translation and repair
+
+The default LaTeX bilingual route works on complete English argument units after
+the English revision is stable. It protects original TeX, equations, values, units,
+identifiers and citations reversibly. The independent bilingual reviewer checks
+meaning, omissions or duplication, quantities and identifiers, and qualifications.
+This checks translation fidelity, not new scientific support or expert approval.
+
+### One existing allowance across all repair forms
+
+A unit has at most **two total translation drafts and two total bilingual reviews**.
+Whole-unit translation and fixed-slot recovery consume those same totals. Retain
+legacy draft/review arrays, including recovery arrays, when computing consumption;
+upgrading or restarting cannot make an exhausted unit eligible again. Switching
+output format, provider or recovery mode never creates another allowance.
+
+Save the request reservation before dispatch and the original response before
+processing it. Replay a saved, unprocessed response even at the final attempt
+boundary. A reservation without a saved response is an uncertain request, not
+permission for a blind resend. Actual physical sends retain their provider-level
+limits and append-only usage journal. Keep unknown charges unknown.
+
+### Repair observed defects, not the entire workflow
+
+First parse and validate the response already saved. Recover only unambiguous
+formatting: complete protocol fields may use real tabs, literal `\t`, or a mixture.
+Multiple decisions for one ID must agree. Missing checks, malformed verdicts,
+truncated output and explicit negative flags cannot be inferred as positive.
+Preserve original response bytes and evidence for local recovery.
+
+For partially returned fixed-slot translations, retain source-bound valid spans
+and request only missing or defective editable spans if a draft allowance remains.
+Supply the coherent source unit and protected values needed to interpret them;
+never drop qualifications or translate fragments without sentence context. Code
+reinserts fixed atoms. Validate the assembled complete unit, then independently
+review the complete English/Chinese pair within its existing review allowance.
+Unchanged approved units do not enter another model request; an unchanged rejected
+pair does not get purchased again.
+
+MSE means mean squared error; RMSE means root mean squared error. In a source unit
+that unambiguously uses only one metric, the runtime can correct the corresponding
+Chinese term before independent review. It must not change numeric results, units,
+formulas, comparisons or uncertainty. Mixed metrics or ambiguous abbreviations
+cannot be repaired by a blind global replacement. A deterministic wording change
+is a candidate edit, not an approval.
+
+### Reuse actual passing evidence across local deliveries
+
+The normal workflow exports and discovers workspace-local reusable approval
+records with original request/response evidence. New workflows do not need a
+manuscript-specific patch file or separate historical final-audit report to reuse
+their verified records. Legacy archives must satisfy the same content/evidence
+checks before import.
+
+A reusable record binds the exact English unit and protected values, translation
+context, complete Chinese candidate and original independent passing response.
+Verify request binding, candidate hash and all explicit checks against the original
+response; retain actual dispatch/return provenance. Check later history for that
+exact pair. A later rejection or unresolved conflicting decision blocks reuse.
+A technical cache hit, process status or completion flag alone is insufficient.
+Changed source values or context invalidate the receipt.
+
+Known scientific or translation defects block even an old passing version. Stage
+a source-bound correction as unaccepted, preserve its base and issue history, and
+use only remaining ordinary review capacity. Never copy an old positive verdict
+onto edited text. Distinguish inherited earlier local revisions from newly
+generated model work in the result report.
+
+### Completion and configuration
+
+The formal route supports configured BYO API clients. Where a TokenHarbor free
+primary is selected, retained backups and effective model overrides must also
+satisfy that free-only policy; never silently substitute paid models. Retain
+account cooldowns and allowance histories. Provider failures do not reset per-unit
+translation or review totals.
+
+Delivery requires every unit's current fidelity record, full-document protection
+checks, current PDF builds and layout/visual verification. Never remove a source,
+glossary entry, empirical qualification or required evidence to satisfy a token
+budget. If a genuine defect survives the existing allowance, save it as unresolved
+and report the exact remaining issue. Not every model output can be repaired
+automatically.
+
+Verify this route across topics and fault fixtures: omitted spans, MSE/RMSE
+confusion, conflicting metadata, changed protected values, interrupted final-attempt
+processing, approved-content replay, cumulative budget exhaustion and stale
+outputs. Fixtures test control flow, not an untested manuscript's scientific
+quality. Report actual incremental usage, cache inheritance and newly reviewed
+work separately.

@@ -75,7 +75,10 @@ class MajorRevisionTests(unittest.TestCase):
             def chat(self,system,user,role='writer'):return delivery_chat(ask,system,{'translation_request':user},role)
         with tempfile.TemporaryDirectory() as d:
             source=r'\documentclass{article}\begin{document}\section{Results} Growth increases.\end{document}'
-            translated=generate_chinese_body(API(),source,[],Path(d))
+            from unittest.mock import patch
+            import os
+            with patch.dict(os.environ,{'RF_TRANSLATION_PIPELINE':'legacy'}):
+                translated=generate_chinese_body(API(),source,[],Path(d))
             self.assertIn('\u751f\u957f\u589e\u52a0',translated)
             self.assertNotIn('Growth increases.',translated)
 

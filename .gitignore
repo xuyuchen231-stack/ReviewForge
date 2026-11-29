@@ -24,3 +24,6 @@ reviewforge-runtime/workspace-backup*/
 reviewforge-runtime/ReviewForge_Repair_Input.zip
 reviewforge-runtime/ReviewForge_Results.zip
 *.bak
+
+# Local manuscripts, raw model responses, validation runs and delivery artifacts.
+/output/

@@ -71,8 +71,8 @@ class EndToEndRegressions(unittest.TestCase):
    run=Path(t);out=run/'output';out.mkdir();(out/'review_en.tex').write_text('English',encoding='utf-8')
    (run/'translation_glossary.json').write_text(json.dumps({'growth':'specific term'}),encoding='utf-8')
    (run/'review_topic.txt').write_text('CUSTOM TOPIC',encoding='utf-8');seen=[]
-   def translate(tex,workspace,ask,context,deadline):
+   def translate(tex,workspace,ask,context,deadline,*args,**kwargs):
     seen.append(json.loads(context));self.assertEqual(workspace,out);return 'Translated'
-   with patch('reviewforge_v4.compile_tex',return_value={'status':'PASS'}),patch('translation_pipeline.translate_document',side_effect=translate):
+   with patch('reviewforge_v4.compile_tex',return_value={'status':'PASS'}),patch('translation_workflow.translate_tex',side_effect=translate),patch.dict('os.environ',{'RF_TRANSLATION_PIPELINE':'bounded'}):
     deliver_outputs(run,{'deadline':time.time()+1800},{'accepted_units':1},lambda *args:None,True)
    self.assertEqual(seen[0]['glossary'],{'growth':'specific term'});self.assertIn('CUSTOM TOPIC',seen[0]['brief'])
