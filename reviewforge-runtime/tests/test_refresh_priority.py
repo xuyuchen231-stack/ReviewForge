@@ -20,7 +20,10 @@ class RefreshPriorityTests(unittest.TestCase):
   with tempfile.TemporaryDirectory() as t,patch.dict('os.environ',{'RF_BASE_URL':'https://tokenharbor.ai/v1','RF_API_KEYS':'spent,cooling','RF_WRITER_MODEL':'x:free','RF_FALLBACK_MODEL':'x:free','RF_TOKENHARBOR_CYCLES_FILE':str(Path(t)/'cycles.json'),'RF_ACCOUNT_HEALTH_FILE':str(Path(t)/'health.json'),'RF_PROVIDER_FILE':str(Path(t)/'none')}),patch('reviewforge.time.time',return_value=1000):
    api=CompatibleAPI();api.weekly_accounts.exhausted(api.base,'spent',1000);api.key_cooldowns[1]=1120
    with patch('reviewforge.open_chat_response') as request:
-    with self.assertRaisesRegex(RuntimeError,'Retry-After: 121'):api.chat('s','u')
+    from provider_errors import ProviderCooldown
+    with self.assertRaises(ProviderCooldown) as caught:api.chat('s','u')
+    self.assertEqual(caught.exception.retry_not_before_epoch,1120)
+    self.assertEqual(caught.exception.dispatch_count,0)
     request.assert_not_called()
  def test_provider_message_date_is_recorded_without_fabricating_first_use(self):
   from account_cycles import provider_reset_epoch

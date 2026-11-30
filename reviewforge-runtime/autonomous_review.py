@@ -14,6 +14,8 @@ import threading
 import time
 import uuid
 
+from provider_errors import ProviderCooldown
+from cooldown_stage import remember_cooldown,resumable_key,clear_cursor
 from reviewforge import CompatibleAPI, atomic_json, extract_json, load_env, encode_model_payload
 from manuscript_integrity import citekeys, tex_integrity,unique_label_targets
 from synthesis_pipeline import initialize, units, audit_contract, revise_unit, digest, read, contract_digest, unit_evidence, matrix_for_unit, validate_review_response, is_abstract_heading, accepted_body_context
@@ -295,14 +297,21 @@ def checkpoint_call(api,state,path,system,payload,role):
     state['request_budget_seconds']=min(request_budget,int(remaining));state['request_payload_bytes']=len(encoded_payload.encode('utf-8'));state['request_original_bytes']=original_bytes
     state['request_input_bytes_saved']=original_bytes-state['request_payload_bytes']
     state['request_table_bytes_saved']=before_table_bytes-state['request_payload_bytes']
+    reservation_sequence=None
+    state['last_request_binding']=digest(json.dumps([system,encoded_payload,role],ensure_ascii=False,separators=(',',':')))
     if state.get('strict_resume_budget'):
         if hasattr(api,'refresh_allowance_metadata'):
             api.refresh_allowance_metadata(deadline=min(budget,time.time()+60),stale_only=True)
+        if hasattr(api,'transport_admission'):api.transport_admission()
         from strict_resume import reserve_request
-        reserve_request(state,path,role,payload)
+        reservation_sequence=reserve_request(state,path,role,payload)
     state['requests_attempted']=state.get('requests_attempted',0)+1;state['last_request_role']=role;state['last_request_started']=time.time();atomic_json(path,state)
     api.call_timeout=request_budget;api.request_timeout=max(1,min(300 if whole_unit else 150,int(remaining)));api.deadline=min(budget,time.time()+request_budget)
     try:result=api.chat(system,encoded_payload,role=role)
+    except ProviderCooldown as exc:
+        from strict_resume import mark_cooldown_dispatch
+        mark_cooldown_dispatch(state,path,reservation_sequence,exc)
+        raise
     except TimeoutError as exc:
         if time.time()>=budget-2:raise
         raise RuntimeError('API attempts failed: request timeout before run deadline') from exc
@@ -310,6 +319,8 @@ def checkpoint_call(api,state,path,system,payload,role):
     response_file=response_folder/('%06d.txt'%state['requests_attempted']);response_file.write_text(result,encoding='utf-8')
     state['last_response_file']=str(response_file.relative_to(Path(path).parent));state['last_finish_reason']=getattr(api,'last_finish_reason',None)
     state['calls']=state.get('calls',0)+1;state['last_response']=time.time()
+    if not preparation and role=='writer' and 'body' in payload and result.strip() and getattr(api,'last_finish_reason',None)!='length':
+        state['consecutive_provider_failures']=0 # Complete writing returns end an outage; structured preparation must still validate.
     usage=getattr(api,'last_usage',{})
     state['token_usage_scope']='Successful nonempty API responses only; failed/empty responses and historical calls may be missing. Not a bill or total spend.'
     totals=state.setdefault('observed_token_usage',{'prompt_tokens':0,'completion_tokens':0,'total_tokens':0,'calls_with_usage':0,'calls_without_usage':0})
@@ -324,12 +335,32 @@ def structured_call(api,state,path,system,payload,required_key,role='writer',val
     """Reject truncated/malformed model JSON, then retry once with explicit format feedback."""
     request=payload;response_files=[];negative_review=False
     for attempt in range(2):
-        try:raw=checkpoint_call(api,state,path,system,request,role)
-        except Exception as exc:
-            if role=='reviewer' and response_files:
-                raise ReviewProtocolError('Formatting retry failed after an invalid returned review',
-                                          response_files,negative_review,type(exc).__name__) from exc
-            raise
+        while True:
+            try:raw=checkpoint_call(api,state,path,system,request,role)
+            except ProviderCooldown as exc:
+                if role=='reviewer' and response_files and exc.dispatch_count==0:
+                    budget=state.get('work_deadline',state['deadline']) if state.get('phase')!='delivery' else state['deadline']
+                    budget=min(budget,state.get('delivery_request_deadline',budget))
+                    until=min(exc.retry_not_before_epoch,budget)
+                    state['format_cooldown_wait']={'response_files':list(response_files),'negative_review_observed':negative_review,
+                                                   'retry_not_before_epoch':exc.retry_not_before_epoch,'original_budget_deadline':budget,
+                                                   'dispatch_count':0,'format_attempt':attempt+1}
+                    atomic_json(path,state)
+                    while time.time()<until:time.sleep(min(20,max(0,until-time.time())))
+                    if time.time()>=budget-2:
+                        raise ReviewProtocolError('Formatting retry cooldown reached the original deadline',
+                                                  response_files,negative_review,'ProviderCooldown') from exc
+                    continue # Same format request/attempt, never resend the first invalid review.
+                if role=='reviewer' and response_files:
+                    raise ReviewProtocolError('Formatting retry failed after an invalid returned review',
+                                              response_files,negative_review,type(exc).__name__) from exc
+                raise
+            except Exception as exc:
+                if role=='reviewer' and response_files:
+                    raise ReviewProtocolError('Formatting retry failed after an invalid returned review',
+                                              response_files,negative_review,type(exc).__name__) from exc
+                raise
+            break
         response_files.append(state.get('last_response_file'))
         result=None
         try:
@@ -701,7 +732,8 @@ def run_review(workspace,hours=9,reserve_minutes=40,max_visits=2,new_run=False,t
                     if not reviewed.exists() or read(reviewed).get('contract_sha256')!=current:
                         completed_task.update(status='retry',last_result='contract_changed')
                 review_only_key=recovery.pending_key() if recovery is not None else None
-                key=review_only_key or choose_task(state,max_visits)
+                resumed_stage_key=resumable_key(state)
+                key=review_only_key or resumed_stage_key or choose_task(state,max_visits)
                 if key is None:
                     if state.get('coherence_rounds',0)<2 and any(t['status']=='completed' for t in state['tasks'].values()) and time.time()+120<state['work_deadline']:
                         state['coherence_rounds']=state.get('coherence_rounds',0)+1;state['phase']='coherence';atomic_json(path,state)
@@ -710,7 +742,7 @@ def run_review(workspace,hours=9,reserve_minutes=40,max_visits=2,new_run=False,t
                         except Exception as exc:state['coherence_error']=type(exc).__name__+': '+str(exc)[:300]
                     break
                 task=state['tasks'][key]
-                if key!=review_only_key:task['visits']+=1
+                if key not in (review_only_key,resumed_stage_key):task['visits']+=1
                 task['in_flight']=True;state.update(active_unit=key,active_source=None,phase='argument_planning',status='running');atomic_json(path,state)
                 print(f'[{key}] visit {task["visits"]}/{max_visits}: preparing evidence and argument',flush=True)
                 try:
@@ -736,7 +768,7 @@ def run_review(workspace,hours=9,reserve_minutes=40,max_visits=2,new_run=False,t
                         raise RuntimeError('API attempts failed: writer output truncated twice')
                     result=revise_unit(run,key,chat,max_rounds=1,require_calibration=False)
                     state['consecutive_provider_failures']=0
-                    record_revision_result(task,result)
+                    record_revision_result(task,result);clear_cursor(task)
                 except KeyboardInterrupt:
                     if recovery is None:task['visits']=max(0,task['visits']-1)
                     task['status']='retry';task['in_flight']=False;raise
@@ -744,11 +776,31 @@ def run_review(workspace,hours=9,reserve_minutes=40,max_visits=2,new_run=False,t
                     task.update(status='retry',last_error=str(exc))
                     if recovery is None:task['visits']=max(0,task['visits']-1)
                     task['in_flight']=False;break
+                except ProviderCooldown as exc:
+                    remember_cooldown(state,key,exc)
+                    if exc.dispatch_count>0:
+                        task['service_failures']=task.get('service_failures',0)+1
+                        state['consecutive_provider_failures']=state.get('consecutive_provider_failures',0)+1
+                        if state['consecutive_provider_failures']>=3:
+                            clear_cursor(task)
+                            state.update(status='paused_provider_failure',phase='paused');atomic_json(path,state)
+                            partial=assemble(run,state)
+                            atomic_json(run/'reports/provider_failure.json',{'status':state['status'],
+                                'error':type(exc).__name__+': '+str(exc),'attempts':state['requests_attempted'],
+                                'successful_calls':state['calls'],'partial_assembly':partial})
+                            print('Paused after 3 consecutive dispatched provider failures; original counters and checkpoint retained.',flush=True)
+                            return {'status':'paused_provider_failure','report':str(run/'reports/provider_failure.json')}
+                    until=min(exc.retry_not_before_epoch,state['work_deadline'])
+                    state.update(phase='provider_cooldown',retry_after_epoch=until);atomic_json(path,state)
+                    print('['+key+'] Provider cooldown; saved the same visit/stage and retained every request reservation.',flush=True)
+                    while time.time()<until:stop.wait(min(20,max(0,until-time.time())))
                 except ReviewProtocolError as exc:
+                    clear_cursor(task)
                     block_review_protocol(run,state,key,exc)
                     print('['+key+'] Review protocol blocked; original responses and cumulative visit retained.',flush=True)
                 except Exception as exc:
                     from strict_resume import StrictBudgetExhausted
+                    clear_cursor(task)
                     message=type(exc).__name__+': '+str(exc)[:1400];task.update(status='blocked_budget' if isinstance(exc,StrictBudgetExhausted) else 'retry',last_error=message)
                     print('['+key+'] '+message,flush=True)
                     retry=re.search(r'Retry-After:\s*(\d+)',str(exc),re.I)

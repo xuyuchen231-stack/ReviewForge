@@ -198,6 +198,27 @@ class CompatibleAPI:
         return self.allowance_metadata.refresh(self,open_chat_response,read_response_body,
                                               authorization_key_error,deadline,only_indices,stale_only)
 
+    def transport_admission(self,dispatch_count=0):
+        """Pure local transport check; only typed dispatch counts prove no send."""
+        from account_cycles import is_tokenharbor_free
+        from provider_errors import ProviderCooldown
+        if self.weekly_accounts is None or not is_tokenharbor_free(self.base,self.model):return
+        now=time.time();waiting=[]
+        for index,key in enumerate(self.keys):
+            if authorization_key_error(key):continue
+            if self.allowance_metadata.skip_reason(self.base,key)=='confirmed_free_models_disabled':continue
+            cooldown=self.key_cooldowns.get(index,0)
+            if self.key_statuses.get(index)=='free_access_disabled' and cooldown>now:continue
+            quota_blocked=self.weekly_accounts.blocked(self.base,key)
+            quota_until=self.weekly_accounts.entry(self.base,key).get('exhausted_until',0) if quota_blocked else 0
+            until=max(cooldown,quota_until)
+            if until<=now:return
+            category='quota' if quota_until>=cooldown and quota_blocked else ('network' if self.key_statuses.get(index)=='temporary_network_failure' else 'account')
+            waiting.append((until,category))
+        if waiting:
+            until,category=min(waiting)
+            raise ProviderCooldown(until,dispatch_count=dispatch_count,category=category)
+
     def prime_free_accounts(self,deadline=None,only_indices=None):
         """Activate only unobserved free accounts; never call a paid route."""
         if self.weekly_accounts is None:return []
@@ -251,6 +272,13 @@ class CompatibleAPI:
                     for attr in ('max_tokens','request_timeout','thinking_mode','reasoning_effort','transport_tracker'):
                         if hasattr(self,attr):setattr(client,attr,getattr(self,attr))
                 try:result=client._chat(system,user,role)
+                except ConnectionError as exc:
+                    from provider_errors import ProviderCooldown
+                    if isinstance(exc,ProviderCooldown) and exc.dispatch_count==0 and failures:
+                        # A later route's local admission cannot prove that earlier
+                        # failed routes in this chat dispatched nothing.
+                        raise RuntimeError('API attempts failed: earlier provider route has unconfirmed dispatch; later route is cooling') from None
+                    raise
                 except (RuntimeError,TimeoutError) as exc:
                     from account_cycles import is_tokenharbor_free
                     if is_tokenharbor_free(client.base,client.model) and (
@@ -290,7 +318,8 @@ class CompatibleAPI:
             if os.environ.get('RF_TOKENHARBOR_ALLOW_PAID_FALLBACK')!='1':models=[model for model in models if model.endswith(':free')]
             eligible=weekly.ordered_eligible(self.base,self.keys,self.key_cooldowns)
             if eligible:self.key_index=eligible[0]
-        failures = []
+        failures = [];dispatches=0
+        self.transport_admission()
         call_deadline=min(getattr(self,'deadline',float('inf')),time.time()+max(1,min(1800,getattr(self,'call_timeout',180))))
         for model_index,model in enumerate(models):
             # Leave time for configured fallback models instead of letting a
@@ -340,6 +369,7 @@ class CompatibleAPI:
                 try:
                     attempt_started=time.time()
                     attempt_deadline=min(model_deadline,time.time()+getattr(self,'request_timeout',150)) if getattr(self,'call_timeout',180)>180 else model_deadline
+                    dispatches+=1
                     with open_chat_response(req, timeout=max(.001,min(getattr(self,'request_timeout',150),attempt_deadline-time.time()))) as resp:
                         raw = read_response_body(resp,attempt_deadline,getattr(self,'request_timeout',150))
                         if not raw.strip():raise ValueError('Empty upstream body; bytes='+str(len(raw)))
@@ -491,7 +521,10 @@ class CompatibleAPI:
                             try:health=json.loads(self.health_path.read_text(encoding='utf-8'))
                             except FileNotFoundError:health={}
                             slot=hashlib.sha256((self.base+'\0'+key).encode()).hexdigest()
-                            health[slot]={'status':'temporary_network_failure','retry_after_epoch':until}
+                            previous=health.get(slot,{})
+                            until=max(until,previous.get('retry_after_epoch',0))
+                            self.key_cooldowns[key_index]=until
+                            health[slot]={**previous,'status':'temporary_network_failure','retry_after_epoch':until}
                             atomic_json(self.health_path,health)
                         print('API network failure on account slot '+str(key_index+1)+'; next route skips that failed account when alternatives are eligible.',flush=True)
                     detail=('; '+str(exc)) if isinstance(exc,ValueError) and str(exc).startswith(('Empty API response;','Empty upstream body;','Invalid upstream JSON;')) else ''
@@ -501,6 +534,7 @@ class CompatibleAPI:
                     if detail.startswith('; Empty API response; finish_reason=length;'):break
                     if detail:continue
                     break
+        self.transport_admission(dispatch_count=dispatches)
         if weekly is not None and all(weekly.blocked(self.base,key) for key in self.keys):
             retry=max(1,int(min(weekly.entry(self.base,key)['exhausted_until'] for key in self.keys)-time.time())+1)
             raise RuntimeError('Provider weekly free allowance exhausted (429); respect Retry-After: '+str(retry))

@@ -26,11 +26,28 @@ def reserve_request(state,path,role,payload):
     key=state.get('active_unit');row=budget['units'].get(key)
     if row is None:raise ValueError('Unknown strict recovery request unit')
     maximum=2 if role=='writer' else 4
-    used=row[role]+sum(r['unit_id']==key and r['role']==role for r in budget['reservations'])
+    used=row[role]+sum(r['unit_id']==key and r['role']==role and not proven_no_http(r) for r in budget['reservations'])
     if used>=maximum:raise StrictBudgetExhausted('Original '+role+' allowance exhausted for '+key)
     budget['reservations'].append({'unit_id':key,'role':role,'reserved_epoch':time.time(),'sequence':len(budget['reservations'])+1})
     from reviewforge import atomic_json
     atomic_json(path,state)
+    return budget['reservations'][-1]['sequence']
+
+def proven_no_http(row):
+    proof=row.get('dispatch_proof',{})
+    return (row.get('dispatch_status')=='NO_HTTP_DISPATCH' and proof.get('type')=='ProviderCooldown'
+            and type(proof.get('dispatch_count')) is int and proof['dispatch_count']==0)
+
+def mark_cooldown_dispatch(state,path,sequence,error):
+    from provider_errors import ProviderCooldown
+    if sequence is None or not isinstance(error,ProviderCooldown):return False
+    budget=state['strict_resume_budget'];row=next(r for r in budget['reservations'] if r['sequence']==sequence)
+    row['dispatch_status']='NO_HTTP_DISPATCH' if error.dispatch_count==0 else 'TRANSPORT_DISPATCHED_FAILURE'
+    row['dispatch_proof']={'type':'ProviderCooldown','dispatch_count':error.dispatch_count,
+                           'retry_not_before_epoch':error.retry_not_before_epoch}
+    from reviewforge import atomic_json
+    atomic_json(path,state)
+    return True
 
 class StrictResume:
     def __init__(self,workspace,policy_path):
