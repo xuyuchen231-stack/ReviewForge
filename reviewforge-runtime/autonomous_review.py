@@ -628,9 +628,15 @@ def coherence_review(run,state,api,revalidation=None):
     base=(run/'review_en.tex').read_text(encoding='utf-8');packets=[]
     for unit in units(base):
         body=current_accepted_candidate(run,unit,base)
+        conditional=False
+        if body is None and revalidation is not None:
+            from coherence_recovery import pending_revalidation_candidate
+            body=pending_revalidation_candidate(run,unit,base,revalidation)
+            conditional=body is not None
         reviewed=body is not None
         if body is None:body=unit['body']
-        packets.append({'unit_id':unit['id'],'heading':unit['heading'],'text':body,'review_status':'model_review_passed' if reviewed else 'unreviewed_original'})
+        status='prior_unit_pass_pending_global_revalidation' if conditional else ('model_review_passed' if reviewed else 'unreviewed_original')
+        packets.append({'unit_id':unit['id'],'heading':unit['heading'],'text':body,'review_status':status})
     if revalidation is not None:
         selected=revalidation['packet']
         packets=[{**p,**selected} if p['unit_id']==selected['unit_id'] else p for p in packets]
@@ -743,6 +749,9 @@ to agree with an unsupported original assertion. Do not reward length or manufac
             final_packets=[]
             for unit in units(base):
                 current=revalidation['packet']['text'] if unit['id']==unit_id else current_accepted_candidate(run,unit,base)
+                if current is None:
+                    from coherence_recovery import pending_revalidation_candidate
+                    current=pending_revalidation_candidate(run,unit,base,revalidation)
                 final_packets.append({'unit_id':unit['id'],'heading':unit['heading'],'text':current if current is not None else unit['body'],'review_status':'model_review_passed' if current is not None else 'unreviewed_original'})
             final_packets=adapt_coherence_packets(final_packets,run)
             summary['manuscript_snapshot_sha256']=digest(json.dumps(final_packets,sort_keys=True))

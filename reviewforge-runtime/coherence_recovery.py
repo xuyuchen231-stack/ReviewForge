@@ -83,6 +83,7 @@ def prepare_revalidation(run, manifest):
                        'review_status': 'prior_unit_pass_pending_global_revalidation'},
             'prior_negative': majors[0],
             'failed_figure_ids': [r['figure_id'] for r in negative.get('verdict', {}).get('figure_checks', []) if r.get('status') == 'fail'],
+            'prior_passing_figure_checks': [copy.deepcopy(r) for r in negative.get('verdict', {}).get('figure_checks', []) if r.get('status') == 'pass'],
             'scope': 'One global issue only; unchanged prior five-criterion pass remains provisional'}
 
 
@@ -101,6 +102,7 @@ def augment_revalidation_batch(batch, prepared, placements):
     request = {**batch, 'global_revalidation': {
         'revalidation_sha256': prepared['binding_sha256'],
         'issue_id': prepared['manifest']['issue_id'], 'prior_negative': prepared['prior_negative'],
+        'inherited_source_checks': {'negative_cache_sha256': prepared['manifest']['negative_cache_sha256'], 'passing_figures': prepared.get('prior_passing_figure_checks', [])},
         'placements': placements, 'placement_passage_options':list(placement_options(placements).values()), 'scope': prepared['scope']}}
     suffix = ''' Independently adjudicate global_revalidation against the COMPLETE supplied figure placement inventory.
 The prior unit text is unchanged and has a prior five-criterion pass, but its global issue remains OPEN.
@@ -111,7 +113,7 @@ resolved_global_issue_ids:[] and retained_global_issue_ids:[exact issue ID]. Ret
 global_resolutions:[{"issue_id":exact ID,"explanation":specific reason,"placement_figure_ids":[IDs],
 "placement_passage_ids":[exact IDs from placement_passage_options]}].
 Explicitly resolve or retain the prior failed figure integration finding; preserve supported prior
-figure checks. Check all figure_delta entries normally. Do not force withdrawal or invent passages.'''
+figure checks. Inherit the supplied passing source checks for unchanged figures; do not repeat those scientific reviews. Assess only the previously failed integration, its complete placement inventory, and genuinely new contradictions. Return all figure checks for coverage, identifying inherited checks as inherited. Do not force withdrawal or invent passages.'''
     return request, suffix
 
 
@@ -177,6 +179,76 @@ def validate_revalidation(verdict, prepared, placements, require_withdrawal=Fals
     return True
 
 
+def _pending_body_candidate(run,prepared):
+    """Validate old/new native receipt states without rejecting a partial durable commit."""
+    from coherence_commit import _source_binding
+    from reviewforge import extract_json
+    from synthesis_pipeline import validate_review_response,review_verdict,digest
+    run=Path(run);manifest=prepared['manifest'];record=prepared['record']
+    if prepared['binding_sha256']!=_canonical(manifest):raise ValueError('Pending body binding changed')
+    encoded=json.dumps(record,ensure_ascii=False,indent=2)
+    candidates=[encoded.encode('utf-8'),encoded.replace('\n','\r\n').encode('utf-8')]
+    old_bytes=next((raw for raw in candidates if hashlib.sha256(raw).hexdigest()==manifest['accepted_record_sha256']),None)
+    if old_bytes is None:raise ValueError('Pending body receipt bytes changed')
+    _source_binding(run,prepared,old_bytes)
+    candidate=prepared['packet']['text'];history=record.get('history',[])
+    if (not history or history[-1].get('stage')!='coherence' or
+            [i.get('id') for i in history[-1].get('review',{}).get('issues',[]) if i.get('severity')=='major']!=[manifest['issue_id']]):
+        raise ValueError('Pending body is not the sole scoped global issue')
+    prior=extract_json(_checked(run,manifest['prior_review_response']).read_text(encoding='utf-8'))
+    if (not validate_review_response(prior,candidate) or not review_verdict(prior,candidate)[0] or
+            not any(h.get('accepted') is True and h.get('candidate_sha256')==digest(candidate) and h.get('review')==prior for h in history[:-1])):
+        raise ValueError('Pending body prior local pass changed')
+    negative=_read(run/'reports/coherence_cache'/(manifest['negative_input_sha256']+'.json'))
+    majors=[i for i in negative.get('verdict',{}).get('issues',[]) if i.get('severity')=='major']
+    if (negative.get('input_sha256')!=manifest['negative_input_sha256'] or len(majors)!=1 or
+            majors[0].get('unit_id')!=manifest['unit_id'] or
+            manifest['issue_id']!='global:'+manifest['negative_input_sha256'][:12]+':'+majors[0].get('id','')):
+        raise ValueError('Pending body exact negative binding changed')
+    for path in (run/'synthesis_candidates'/(manifest['unit_id']+'.json'),run/'synthesis_candidates/accepted'/(manifest['unit_id']+'.json')):
+        current=_read(path)
+        if current==record:continue
+        appended=current.get('history',[])
+        resolution=current.get('coherence_resolution')
+        expected=copy.deepcopy(record)
+        expected['history'].append({'stage':'coherence_resolution','resolved_issue_ids':[manifest['issue_id']],'evidence':resolution})
+        expected.update(status='model_review_passed',open_major_issues=[],coherence_resolution=resolution)
+        if (not isinstance(resolution,dict) or resolution.get('revalidation_sha256')!=prepared['binding_sha256'] or current!=expected):
+            raise ValueError('Pending body native record is neither old nor scoped restoration')
+    return candidate
+
+
+def pending_revalidation_candidate(run,unit,source,prepared):
+    """Return a prior Abstract pass only against the exact conditional complete body.
+
+    This supplies global-review context; it never approves native records or tasks.
+    """
+    from synthesis_pipeline import (is_abstract_heading,accepted_body_context,unit_evidence,
+                                    contract_digest,matrix_for_unit,digest,validate_review_response,review_verdict)
+    from reviewforge_v4 import gate_block
+    from manuscript_integrity import unique_label_targets
+    if not is_abstract_heading(unit['heading']):return None
+    try:
+        run=Path(run)
+        if prepared['binding_sha256']!=_canonical(prepared['manifest']):return None
+        summary=accepted_body_context(run,pending_overrides={prepared['manifest']['unit_id']:prepared})
+        if not summary['ready']:return None
+        path=run/'synthesis_candidates/accepted'/(unit['id']+'.tex')
+        candidate=path.read_text(encoding='utf-8');record=_read(path.with_suffix('.json'))
+        plan=_read(run/'synthesis_plan.json');argument=next(u for u in plan['units'] if u['id']==unit['id'])
+        expected=contract_digest(plan,matrix_for_unit(run,unit['id']),unit_evidence(run,unit,argument,body_context_override=summary),unit['id'])
+        if (record.get('status')!='model_review_passed' or record.get('open_major_issues') or
+                record.get('source_sha256')!=digest(source) or record.get('unit_source_sha256')!=unit['source_sha256'] or
+                record.get('candidate_sha256')!=digest(candidate) or record.get('contract_sha256')!=expected or
+                not gate_block(unit['body'],candidate,known_reference_targets=unique_label_targets(source))[0]):return None
+        positive=record.get('history',[])[-1]
+        verdict=copy.deepcopy(positive.get('review',{}))
+        if (positive.get('accepted') is not True or positive.get('candidate_sha256')!=digest(candidate) or
+                not validate_review_response(verdict,candidate) or not review_verdict(verdict,candidate)[0]):return None
+        return candidate
+    except (OSError,ValueError,TypeError,KeyError,AttributeError,IndexError,StopIteration):return None
+
+
 def _expected_revalidation_packets(run, prepared):
     """Rebuild the exact pending adapted packet set, including all other units."""
     from autonomous_review import current_accepted_candidate
@@ -197,6 +269,9 @@ def _expected_revalidation_packets(run, prepared):
         else:
             body = current_accepted_candidate(run, unit, source)
             status = 'model_review_passed' if body is not None else 'unreviewed_original'
+            if body is None:
+                body=pending_revalidation_candidate(run,unit,source,prepared)
+                if body is not None:status='prior_unit_pass_pending_global_revalidation'
             if body is None:body = unit['body']
         packets.append({'unit_id': unit['id'], 'heading': unit['heading'], 'text': body, 'review_status': status})
     if not found:raise ValueError('Pending revalidation unit is absent')

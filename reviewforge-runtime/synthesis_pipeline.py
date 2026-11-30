@@ -4,6 +4,7 @@ Offline checks validate contracts/provenance, not scientific entailment or depth
 Model reviews remain provisional and are bound to the exact saved candidate.
 """
 import argparse
+import copy
 import hashlib
 import json
 import re
@@ -113,7 +114,30 @@ def is_abstract_heading(heading):
 def role_prompts(heading):
     return (ABSTRACT_WRITER,ABSTRACT_REVIEWER) if is_abstract_heading(heading) else (WRITER,REVIEWER)
 
-def accepted_body_context(workspace,budget=12000):
+def _local_acceptance_record_sha256(path,candidate):
+    """Hash the immutable local receipt beneath append-only global review metadata."""
+    raw=Path(path).read_bytes();record=json.loads(raw.decode('utf-8'))
+    history=record.get('history',[])
+    if not any(h.get('stage') in ('coherence','coherence_resolution') for h in history) and 'coherence_resolution' not in record:
+        return hashlib.sha256(raw).hexdigest()
+    local=[i for i,h in enumerate(history) if h.get('stage') not in ('coherence','coherence_resolution')]
+    if not local:raise ValueError('No prior local acceptance receipt')
+    index=local[-1];positive=history[index]
+    verdict=copy.deepcopy(positive.get('review',{}))
+    if (positive.get('accepted') is not True or positive.get('candidate_sha256')!=digest(candidate) or
+            not validate_review_response(verdict,candidate) or not review_verdict(verdict,candidate)[0] or
+            any(h.get('stage') not in ('coherence','coherence_resolution') for h in history[index+1:])):
+        raise ValueError('Global metadata has no unchanged valid prior local pass')
+    receipt=copy.deepcopy(record)
+    receipt.update(status='model_review_passed',open_major_issues=[],history=history[:index+1])
+    receipt.pop('coherence_resolution',None)
+    # Match atomic_json's native newline translation, including receipts moved across OSes.
+    encoded=json.dumps(receipt,ensure_ascii=False,indent=2)
+    if b'\r\n' in raw:encoded=encoded.replace('\n','\r\n')
+    return hashlib.sha256(encoded.encode('utf-8')).hexdigest()
+
+
+def accepted_body_context(workspace,budget=12000,pending_overrides=None):
     """Bounded current manuscript context, with exact native hashes and honest coverage."""
     from autonomous_review import current_accepted_candidate
     ws=Path(workspace);original=(ws/'review_en.tex').read_text(encoding='utf-8')
@@ -122,10 +146,15 @@ def accepted_body_context(workspace,budget=12000):
     for unit in body_units:
         candidate=current_accepted_candidate(ws,unit,original)
         review=ws/'synthesis_candidates/accepted'/(unit['id']+'.json')
+        if candidate is None and pending_overrides and unit['id'] in pending_overrides:
+            from coherence_recovery import _pending_body_candidate
+            candidate=_pending_body_candidate(ws,pending_overrides[unit['id']])
         if candidate is None or not review.is_file():missing.append(unit['id']);continue
+        try:receipt_sha256=_local_acceptance_record_sha256(review,candidate)
+        except (ValueError,TypeError,KeyError,AttributeError):missing.append(unit['id']);continue
         windows=[(0,len(candidate))] if len(candidate)<=limit else [(0,limit//2),(len(candidate)-(limit-limit//2),len(candidate))]
         result.append({'unit_id':unit['id'],'heading':unit['heading'],'candidate_sha256':digest(candidate),
-                       'review_record_sha256':hashlib.sha256(review.read_bytes()).hexdigest(),
+                       'review_record_sha256':receipt_sha256,
                        'candidate_citekeys':sorted(citekeys(candidate)),
                        'inspection_coverage':'complete_accepted_unit' if len(candidate)<=limit else 'opening_and_conclusion_windows',
                        'excerpts':[{'start':start,'end':end,'text':candidate[start:end]} for start,end in windows]})
@@ -198,11 +227,11 @@ def contract_digest(plan,matrix,evidence,unit_id=None):
         binding['abstract_summary_policy']=digest(ABSTRACT_WRITER+ABSTRACT_REVIEWER)
     return digest(json.dumps(binding,sort_keys=True))
 
-def unit_evidence(ws,unit,argument):
+def unit_evidence(ws,unit,argument,body_context_override=None):
     keys=set(argument.get('study_keys',[]))|citekeys(unit['body'])
     context=load_context(ws,unit['body']+''.join('\\cite{'+k+'}' for k in sorted(keys)))
     if is_abstract_heading(unit['heading']):
-        summary=accepted_body_context(ws)
+        summary=accepted_body_context(ws) if body_context_override is None else body_context_override
         body_keys={key for record in summary['units'] for key in record['candidate_citekeys']}
         support=load_context(ws,''.join('\\cite{'+key+'}' for key in sorted(body_keys)))
         seen={json.dumps(row,sort_keys=True) for row in context['entries']}

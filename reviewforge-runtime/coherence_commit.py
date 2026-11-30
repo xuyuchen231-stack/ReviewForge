@@ -92,6 +92,9 @@ def _snapshot(run, prepared, restoration, native=False):
     packets = []
     for unit in units(source):
         current = current_accepted_candidate(run, unit, source)
+        if current is None and not native:
+            from coherence_recovery import pending_revalidation_candidate
+            current=pending_revalidation_candidate(run,unit,source,prepared)
         if unit['id'] == prepared['manifest']['unit_id'] and not native:
             current = prepared['packet']['text']
         if unit['id'] == prepared['manifest']['unit_id'] and current is None:

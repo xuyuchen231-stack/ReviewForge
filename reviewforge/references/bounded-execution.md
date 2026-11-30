@@ -272,3 +272,12 @@ and every expected global batch cache verifies against the complete source
 snapshot. Retain the negative history and raw response provenance. Journal the
 record/state/report commit before mutation, verify old-or-new hashes on recovery,
 and resume an interrupted commit without another model call.
+
+Abstract context must bind unchanged body text and its original local scientific
+receipt, not append-only global-review bookkeeping. An actual pending global
+issue stays open. Its validated prior local text can conditionally supply context
+for an unchanged previously reviewed Abstract during scoped global revalidation;
+label both pending and do not mutate native approvals. After actual global
+clearance, derive the same local receipt identity while retaining all negative
+and resolution history. Changed body text, source contracts or local verdicts
+still invalidate reuse.
