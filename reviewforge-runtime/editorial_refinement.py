@@ -22,10 +22,24 @@ def session_deadline(hours=None, until_complete=False, now=None):
 
 def request_failure(exc):
     """Allowlisted diagnostics only: never persist upstream bodies or credentials."""
-    if type(exc).__name__=='ProviderRetryLimit':return {'category':'provider_retry_budget_exhausted','error_type':'ProviderRetryLimit'}
+    if type(exc).__name__=='ProviderRetryLimit':
+        result={'category':'provider_retry_budget_exhausted','error_type':'ProviderRetryLimit'}
+        from provider_errors import ProviderCooldown,ProviderRetryLimit
+        cause=exc.__cause__
+        if isinstance(exc,ProviderRetryLimit) and isinstance(cause,ProviderCooldown) and cause.subtype=='rate_limit':
+            result.update(cause_category='rate_limit',retry_not_before_epoch=cause.retry_not_before_epoch,
+                rate_limit_dispatches=exc.dispatch_count,rate_limit_dispatch_cap=exc.limit,
+                quota_exhausted_confirmed=False)
+        return result
     if getattr(exc,'subtype',None)=='rate_limit':
         import math,time
         return {'category':'rate_limit','error_type':type(exc).__name__,'retry_after_seconds':max(1,math.ceil(exc.retry_not_before_epoch-time.time()))}
+    from provider_errors import ProviderCooldown
+    if isinstance(exc,ProviderCooldown):
+        return {'category':{'quota':'quota_unavailable','account':'account_cooldown',
+                            'network':'connection_failure'}[exc.category],
+                'error_type':type(exc).__name__,'retry_not_before_epoch':exc.retry_not_before_epoch,
+                'dispatch_count':exc.dispatch_count}
     message = str(exc)
     category = 'unknown'
     if 'free_models_disabled' in message:

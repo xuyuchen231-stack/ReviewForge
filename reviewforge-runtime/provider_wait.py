@@ -67,6 +67,11 @@ def call_with_provider_wait(operation, *, deadline, on_wait, retry_state=None,
                 # dispatches in this operation have separate transport evidence.
                 count+=1
                 retry_state['rate_limit_dispatches']=count
+            # Keep the latest trusted cooldown even when the local circuit ends
+            # before its next wait. A local refusal cap is not quota exhaustion.
+            retry_state['last_rate_limit']={'retry_not_before_epoch':exc.retry_not_before_epoch,
+                'observed_at_epoch':clock(),'dispatch_count':exc.dispatch_count,
+                'rate_limit_dispatches':count}
             if count>=max_rate_limit_dispatches:raise ProviderRetryLimit(count,max_rate_limit_dispatches) from exc
             observed=clock()
             until=exc.retry_not_before_epoch

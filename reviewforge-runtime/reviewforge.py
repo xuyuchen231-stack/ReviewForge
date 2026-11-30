@@ -206,12 +206,20 @@ class CompatibleAPI:
         now=time.time();waiting=[]
         for index,key in enumerate(self.keys):
             if authorization_key_error(key):continue
-            if self.allowance_metadata.skip_reason(self.base,key)=='confirmed_free_models_disabled':continue
+            metadata_block=self.allowance_metadata.skip_reason(self.base,key,at=now)
+            if metadata_block=='confirmed_free_models_disabled':continue
             cooldown=self.key_cooldowns.get(index,0)
             if self.key_statuses.get(index)=='free_access_disabled' and cooldown>now:continue
             quota_blocked=self.weekly_accounts.blocked(self.base,key)
             quota_until=self.weekly_accounts.entry(self.base,key).get('exhausted_until',0) if quota_blocked else 0
             until=max(cooldown,quota_until)
+            if metadata_block=='confirmed_free_allowance_exhausted':
+                observation=self.allowance_metadata.observation(self.base,key,at=now)
+                # Recheck after the 300-second observation expires, not an
+                # invented weekly reset. Existing longer cooldowns still hold.
+                until=max(until,observation['observed_at_epoch']+301)
+                waiting.append((until,'quota',None))
+                continue
             if until<=now:return
             category='quota' if quota_until>=cooldown and quota_blocked else ('network' if self.key_statuses.get(index)=='temporary_network_failure' else 'account')
             subtype='rate_limit' if dispatch_count==0 and category=='account' and self.key_statuses.get(index)=='temporary_rate_limit' else None

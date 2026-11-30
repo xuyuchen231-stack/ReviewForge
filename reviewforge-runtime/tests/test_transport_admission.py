@@ -37,6 +37,53 @@ class AdmissionTests(unittest.TestCase):
         api.key_cooldowns={1:time.time()+60};api.key_statuses={1:'temporary_network_failure'}
         with self.assertRaises(ProviderCooldown) as caught:api.transport_admission()
         self.assertEqual(caught.exception.dispatch_count,0)
+    def test_all_fresh_metadata_exhausted_blocks_before_reservation_without_inferred_week(self):
+        api=self.api();now=time.time()
+        for key in api.keys:
+            api.allowance_metadata.record(api.base,key,{'exhausted':True,'reset_at':'not a reset date'},observed_at=now)
+        before=api.allowance_metadata.path.read_bytes()
+        with patch.object(reviewforge,'open_chat_response',side_effect=AssertionError('No HTTP')) as opened,patch.object(api,'transport_tracker',create=True) as tracker:
+            with self.assertRaises(ProviderCooldown) as caught:api._chat('fixture','fixture')
+        self.assertFalse(opened.called);tracker.reserve.assert_not_called()
+        self.assertEqual(caught.exception.category,'quota')
+        self.assertEqual(caught.exception.dispatch_count,0)
+        self.assertIsNone(caught.exception.subtype)
+        self.assertGreater(caught.exception.retry_not_before_epoch,now)
+        self.assertLessEqual(caught.exception.retry_not_before_epoch,now+301)
+        self.assertFalse(api.weekly_accounts.path.exists())
+        self.assertEqual(api.allowance_metadata.path.read_bytes(),before)
+        self.assertEqual(api.key_cooldowns,{})
+    def test_metadata_exhausted_account_does_not_block_another_eligible_account(self):
+        api=self.api();api.allowance_metadata.record(api.base,api.keys[0],{'exhausted':True})
+        response=json.dumps({'choices':[{'message':{'content':'OK'},'finish_reason':'stop'}]}).encode()
+        with patch.object(reviewforge,'open_chat_response') as opened,patch.object(reviewforge,'read_response_body',return_value=response),patch.object(api,'transport_tracker',create=True) as tracker,contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(api.transport_admission())
+            self.assertEqual(api._chat('fixture','fixture'),'OK')
+        self.assertEqual(opened.call_count,1)
+        self.assertEqual(tracker.reserve.call_args.args[1],2)
+        self.assertEqual(tracker.reserve.call_count,1)
+        self.assertEqual(api.last_key_slot,2)
+        self.assertFalse(api.weekly_accounts.blocked(api.base,api.keys[0]))
+    def test_metadata_wait_preserves_longer_cooldowns_and_expires_without_a_reset(self):
+        api=self.api();now=time.time()
+        for key in api.keys:api.allowance_metadata.record(api.base,key,{'exhausted':True},observed_at=now)
+        api.key_cooldowns={0:now+600,1:now+900};before=dict(api.key_cooldowns)
+        with self.assertRaises(ProviderCooldown) as caught:api.transport_admission()
+        self.assertEqual(caught.exception.retry_not_before_epoch,now+600)
+        self.assertEqual(api.key_cooldowns,before)
+        with patch.object(reviewforge.time,'time',return_value=now+901):
+            self.assertIsNone(api.transport_admission())
+        self.assertFalse(api.weekly_accounts.path.exists())
+        self.assertEqual(api.key_cooldowns,before)
+    def test_stale_or_invalid_observation_does_not_fabricate_quota_cooldown(self):
+        api=self.api();now=time.time()
+        api.allowance_metadata.record(api.base,api.keys[0],{'exhausted':True},observed_at=now-301)
+        api.allowance_metadata.record(api.base,api.keys[1],{'exhausted':True},observed_at=now+60)
+        before=api.allowance_metadata.path.read_bytes()
+        self.assertIsNone(api.transport_admission())
+        self.assertEqual(api.key_cooldowns,{})
+        self.assertFalse(api.weekly_accounts.path.exists())
+        self.assertEqual(api.allowance_metadata.path.read_bytes(),before)
     def test_network_failure_preserves_newer_cooldown_and_refusal_metadata(self):
         api=self.api();api.key_cooldowns={1:time.time()+600};future=time.time()+900
         slot=hashlib.sha256((api.base+'\0'+api.keys[0]).encode()).hexdigest()
