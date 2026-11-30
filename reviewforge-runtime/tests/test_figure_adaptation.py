@@ -89,9 +89,52 @@ class FigureAdaptationTests(unittest.TestCase):
 
     def test_figure_bundle_only_joins_one_existing_batch(self):
         batch={'scope':'complete_unit_windows','units':[]}
-        first,suffix=f.augment_coherence_batch(batch,self.run,self.spec,1)
+        packets=f.adapt_coherence_packets([{'unit_id':'unit_003','text':self.source}],self.run,self.spec)
+        first,suffix=f.augment_coherence_batch(batch,self.run,self.spec,1,packets=packets)
         second,other=f.augment_coherence_batch(batch,self.run,self.spec,2)
         self.assertIn('figure_delta',first);self.assertTrue(suffix);self.assertNotIn('figure_delta',second);self.assertFalse(other)
+
+    def test_partial_batch_gets_exact_full_manuscript_figure_placements(self):
+        split=self.source.index(self.old2)
+        packets=f.adapt_coherence_packets([{'unit_id':'unit_003','text':self.source[:split]},
+            {'unit_id':'unit_006','text':self.source[split:]}],self.run,self.spec)
+        batch={'scope':'complete_unit_windows','units':[packets[0]]}
+        augmented,suffix=f.augment_coherence_batch(batch,self.run,self.spec,packets=packets)
+        bundle=augmented['figure_delta'];coverage=bundle['manuscript_coverage']
+        self.assertEqual(coverage['full_manuscript_figure_labels'],['fig:a','fig:b'])
+        self.assertEqual(coverage['current_batch_complete_figure_labels'],['fig:a'])
+        self.assertTrue(coverage['current_batch_is_partial_inventory'])
+        placement=next(row for row in bundle['placements'] if row['label']=='fig:b')
+        self.assertEqual(placement['unit_id'],'unit_006')
+        self.assertEqual(placement['figure_environment'],f.figure_environment(self.spec['replacements'][1]))
+        self.assertEqual(placement['figure_environment_sha256'],f.digest(placement['figure_environment']))
+        reference=placement['reference_passages'][0]
+        self.assertIn(r'\ref{fig:b}',reference['passage'])
+        self.assertIn(reference['passage'],packets[1]['text'])
+        self.assertIn('partial',suffix.lower())
+        self.assertEqual(packets[1]['text'],f.adapt_coherence_packets(packets,self.run,self.spec)[1]['text'])
+
+    def test_placement_context_refuses_missing_or_changed_full_figure(self):
+        packets=f.adapt_coherence_packets([{'unit_id':'unit_003','text':self.source}],self.run,self.spec)
+        missing=[{**packets[0],'text':packets[0]['text'].replace(f.figure_environment(self.spec['replacements'][1]),'')}]
+        with self.assertRaisesRegex(ValueError,'inventory'):
+            f.augment_coherence_batch({'units':[]},self.run,self.spec,packets=missing)
+        changed=[{**packets[0],'text':packets[0]['text'].replace('A supported figure','An unsupported edited figure')}]
+        with self.assertRaisesRegex(ValueError,'canonical'):
+            f.augment_coherence_batch({'units':[]},self.run,self.spec,packets=changed)
+
+    def test_configured_first_batch_requires_all_adapted_packets(self):
+        with self.assertRaisesRegex(ValueError,'complete adapted packets'):
+            f.augment_coherence_batch({'units':[]},self.run,self.spec)
+
+    def test_reference_at_packet_start_keeps_its_backslash_and_offsets(self):
+        packets=f.adapt_coherence_packets([{'unit_id':'unit_003','text':r'\ref{fig:b} '+self.source}],self.run,self.spec)
+        augmented,_=f.augment_coherence_batch({'units':[]},self.run,self.spec,packets=packets)
+        placement=next(p for p in augmented['figure_delta']['placements'] if p['label']=='fig:b')
+        reference=placement['reference_passages'][0]
+        self.assertEqual(reference['start'],0)
+        self.assertTrue(reference['passage'].startswith(r'\ref{fig:b}'))
+        self.assertEqual(reference['passage'],packets[0]['text'][reference['start']:reference['end']])
 
     def test_packets_keep_every_nonfigure_character(self):
         packets=[{'unit_id':'unit_1','text':self.source}]

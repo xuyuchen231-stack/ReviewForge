@@ -14,6 +14,14 @@ SUFFIX = ''' In this same coherence response, independently assess the supplied
 figure_delta, not the superseded figure captions in manuscript source. Review
 only the two declared new figures/caption pairs against their exact quoted sources,
 data, scientific descriptions and declared measurement/fit/validation boundaries.
+The current coherence batch can be a PARTIAL manuscript window. The supplied
+placements are computed from ALL complete adapted manuscript packets, and give
+each figure's actual owning unit, exact full environment and literal reference
+passages. manuscript_coverage distinguishes full inventory from this partial
+batch. A figure absent from the current batch is not absent from the manuscript.
+Assess integration against placements, never infer global absence from a partial
+window. Both captions are explicitly supplied even when their owning unit is
+outside this batch. Do not require every figure to occur in every subsection.
 Do not re-review unchanged prose merely because a figure changed. Return also
 figure_checks:[{figure_id:str,caption_ids:[str],source_ids:[str],claim_ids:[str],
 status:"pass"|"fail",explanation:str,issues:[str]}]. Include exactly every supplied
@@ -173,9 +181,55 @@ def figure_review_bundle(run,manifest=None):
         'sources':[{k:v for k,v in s.items() if k!='path'} for s in spec['sources']],
         'visual_scope':'Text-based source/claim check only. Actual rendered graphics require separate bound visual verification.'}
 
-def augment_coherence_batch(batch,run,manifest=None,number=1):
+def figure_placements(packets,spec):
+    """Bind global integration to complete exact adapted packets, not windows."""
+    if not isinstance(packets,list) or not packets:
+        raise ValueError('Figure integration needs complete adapted packets')
+    if any(not isinstance(p.get('unit_id'),str) or not isinstance(p.get('text'),str) for p in packets):
+        raise ValueError('Figure placement packet identity missing')
+    if len({p['unit_id'] for p in packets})!=len(packets):
+        raise ValueError('Complete figure placement packets must have unique unit IDs')
+    configured={f['label']:f for f in spec['replacements']};placements={}
+    for packet in packets:
+        for label,match in _figures(packet['text']).items():
+            if label not in configured or label in placements:raise ValueError('Full figure placement inventory is ambiguous')
+            if match.group()!=figure_environment(configured[label],'en'):
+                raise ValueError('Full figure placement is not the canonical adapted environment')
+            placements[label]={'figure_id':configured[label]['id'],'label':label,'unit_id':packet['unit_id'],
+                'figure_environment':match.group(),'figure_environment_sha256':digest(match.group()),
+                'reference_passages':[]}
+    if set(placements)!=set(configured):raise ValueError('Full figure placement inventory is incomplete')
+    for packet in packets:
+        text=packet['text'];floats=list(FLOAT.finditer(text))
+        for label,placement in placements.items():
+            for match in re.finditer(r'\\(?:ref|autoref|cref|Cref)\{'+re.escape(label)+r'\}',text):
+                if any(m.start()<=match.start()<m.end() for m in floats):continue
+                previous=text.rfind('\n\n',0,match.start())
+                start=max(previous+2 if previous>=0 else 0,match.start()-600,0)
+                stop=text.find('\n\n',match.end());stop=len(text) if stop<0 else stop
+                stop=min(stop,match.end()+600)
+                passage=text[start:stop]
+                placement['reference_passages'].append({'unit_id':packet['unit_id'],'passage':passage,
+                    'passage_sha256':digest(passage),'start':start,'end':stop})
+    return [placements[f['label']] for f in spec['replacements']]
+
+def augment_coherence_batch(batch,run,manifest=None,number=1,packets=None):
+    if number!=1:return batch,''
     bundle=figure_review_bundle(run,manifest)
-    return ({**batch,'figure_delta':bundle},SUFFIX) if bundle is not None and number==1 else (batch,'')
+    if bundle is None:return batch,''
+    spec=load_manifest(run,manifest)
+    placements=figure_placements(packets,spec)
+    complete_ids=[p['unit_id'] for p in packets]
+    current=batch.get('units',[])
+    current_ids=sorted({p['unit_id'] for p in current})
+    current_labels=sorted({label for p in current for label in _figures(p['text'])})
+    coverage={'complete_packet_set_sha256':digest(json.dumps(packets,sort_keys=True)),
+        'full_manuscript_unit_ids':complete_ids,'full_manuscript_figure_labels':sorted(p['label'] for p in placements),
+        'current_batch_unit_ids':current_ids,'current_batch_complete_figure_labels':current_labels,
+        'current_batch_is_partial_inventory':set(current_ids)!=set(complete_ids) or any(
+            p.get('window_start',0)!=0 or p.get('window_end',len(p['text']))!=p.get('unit_length',len(p['text'])) for p in current)}
+    bundle={**bundle,'placements':placements,'manuscript_coverage':coverage}
+    return {**batch,'figure_delta':bundle},SUFFIX
 
 def validate_figure_checks(verdict,bundle):
     if bundle is None:return True
@@ -199,10 +253,17 @@ def record_figure_review(run,verdict,bundle,coherence_input_sha256):
     saved=_json(cache)
     if saved.get('input_sha256')!=coherence_input_sha256 or saved.get('verdict',{}).get('figure_checks')!=verdict['figure_checks']:
         raise ValueError('Scoped figure check is not the bound cached coherence response')
+    previous_path=Path(run)/'reports/figure_adaptation_review.json'
+    if previous_path.exists():
+        previous_bytes=previous_path.read_bytes()
+        historical=Path(run)/'reports/figure_review_history'/(digest(previous_bytes)+'.json')
+        historical.parent.mkdir(exist_ok=True)
+        if historical.exists() and historical.read_bytes()!=previous_bytes:raise ValueError('Historical figure review archive changed')
+        if not historical.exists():historical.write_bytes(previous_bytes)
     record={'manifest_sha256':bundle['manifest_sha256'],'coherence_input_sha256':coherence_input_sha256,
         'coherence_cache_sha256':digest(cache.read_bytes()),
         'figure_checks':verdict['figure_checks'],'status':'MODEL_FIGURE_PASS' if all(r['status']=='pass' for r in verdict['figure_checks']) else 'BLOCKED_FIGURE_REVISION',
-        'expert_verified':False,'scope':'Figure delta only; no unchanged unit approval was modified'}
+        'expert_verified':False,'scope':'Figure delta only; separate coherence findings determine the affected unit state'}
     from reviewforge import atomic_json
     atomic_json(Path(run)/'reports/figure_adaptation_review.json',record)
     return record

@@ -623,7 +623,7 @@ def apply_coherence_findings(run,state,issues,requeued,prefix):
         state['tasks'][key]['status']='retry'
         if key not in requeued:requeued.append(key)
 
-def coherence_review(run,state,api):
+def coherence_review(run,state,api,revalidation=None):
     """Review cross-unit consistency; actionable findings re-enter the same queue."""
     base=(run/'review_en.tex').read_text(encoding='utf-8');packets=[]
     for unit in units(base):
@@ -631,6 +631,9 @@ def coherence_review(run,state,api):
         reviewed=body is not None
         if body is None:body=unit['body']
         packets.append({'unit_id':unit['id'],'heading':unit['heading'],'text':body,'review_status':'model_review_passed' if reviewed else 'unreviewed_original'})
+    if revalidation is not None:
+        selected=revalidation['packet']
+        packets=[{**p,**selected} if p['unit_id']==selected['unit_id'] else p for p in packets]
     from figure_adaptation import adapt_coherence_packets,augment_coherence_batch,validate_figure_checks,record_figure_review
     packets=adapt_coherence_packets(packets,run)
     batches=coherence_batches(packets)
@@ -652,6 +655,7 @@ to agree with an unsupported original assertion. Do not reward length or manufac
     target=run/'reports'/('coherence_%02d.json'%state.get('coherence_rounds',1))
     summary={'scope':'batched_complete_windows_and_global_excerpts','manuscript_snapshot_sha256':digest(json.dumps(packets,sort_keys=True)),'verdict':{'issues':issues},'requeued':requeued,'expert_verified':False,'batches':progress,'total_batches':len(batches),'completed_batches':0,'status':'incomplete'}
     atomic_json(target,summary)
+    commit_started=False
     try:
         for number,batch in enumerate(batches,1):
             state['coherence_batch']=number;state['coherence_batch_count']=len(batches)
@@ -669,8 +673,12 @@ to agree with an unsupported original assertion. Do not reward length or manufac
                 annotated.append({**packet,'passage_options':options})
             from study_registry import load_registry,compact_facts
             batch={**batch,'units':annotated,'canonical_studies':compact_facts(load_registry(run),{k for p in batch['units'] for k in citekeys(p['text'])})}
-            batch,figure_suffix=augment_coherence_batch(batch,run,number=number)
-            review_prompt=prompt+figure_suffix
+            batch,figure_suffix=augment_coherence_batch(batch,run,number=number,packets=packets)
+            revalidation_suffix=''
+            if revalidation is not None and number==1:
+                from coherence_recovery import augment_revalidation_batch
+                batch,revalidation_suffix=augment_revalidation_batch(batch,revalidation,batch['figure_delta']['placements'])
+            review_prompt=prompt+figure_suffix+revalidation_suffix
             figure_record=None
             def validate_coherence(verdict):
                 if not isinstance(verdict.get('issues'),list):return False
@@ -684,7 +692,11 @@ to agree with an unsupported original assertion. Do not reward length or manufac
                     related=list(dict.fromkeys(k for k in related if k!=issue['passage_id']))
                     if issue['severity']=='major' and not related and issue.get('self_conflict') is not True:raise ValueError('A major conflict needs a second passage ID or an explained self_conflict inside the selected passage; otherwise use minor')
                     issue['passage']=selected['passage'];issue['related_passages']=[locations[k] for k in related]
-                return validate_figure_checks(verdict,batch.get('figure_delta'))
+                valid=validate_figure_checks(verdict,batch.get('figure_delta'))
+                if revalidation is not None and number==1:
+                    from coherence_recovery import validate_revalidation
+                    validate_revalidation(verdict,revalidation,batch['figure_delta']['placements'])
+                return valid
             key=digest(json.dumps({'version':5,'prompt':review_prompt,'batch':batch,'requested_model':os.environ.get('RF_COHERENCE_MODEL') or getattr(api,'reviewer_model',getattr(api,'model',None)),'thinking_mode':os.environ.get('RF_COHERENCE_THINKING','disabled'),'reasoning_effort':os.environ.get('RF_COHERENCE_REASONING_EFFORT','low') if os.environ.get('RF_COHERENCE_THINKING','disabled')=='enabled' else None},sort_keys=True));cache=run/'reports/coherence_cache'/(key+'.json');verdict=None
             if cache.exists():
                 try:
@@ -700,7 +712,11 @@ to agree with an unsupported original assertion. Do not reward length or manufac
                     except RuntimeError as exc:
                         if transport_attempt or not str(exc).startswith('API attempts failed:') or effective_deadline(state,work=True)-time.time()<=30:raise
                         print('Coherence service failure; retrying this batch once with remaining budget.',flush=True)
-                atomic_json(cache,{'input_sha256':key,'verdict':verdict,'model':getattr(api,'last_model','unknown'),'expert_verified':False})
+                cached_record={'input_sha256':key,'verdict':verdict,'model':getattr(api,'last_model','unknown'),'expert_verified':False}
+                if revalidation is not None and number==1:
+                    response=run/state['last_response_file']
+                    cached_record.update(response_file=state['last_response_file'],response_sha256=hashlib.sha256(response.read_bytes()).hexdigest(),revalidation_sha256=revalidation['binding_sha256'],revalidation_placements=batch['figure_delta']['placements'])
+                atomic_json(cache,cached_record)
             if batch.get('figure_delta') is not None:
                 figure_record=record_figure_review(run,verdict,batch['figure_delta'],key)
                 summary['figure_adaptation']=figure_record
@@ -708,13 +724,40 @@ to agree with an unsupported original assertion. Do not reward length or manufac
             progress.append({'batch':number,'scope':batch['scope'],'input_sha256':key,'cached':cached,'unit_ids':sorted(shown)})
             summary['completed_batches']=len(progress);atomic_json(target,summary);atomic_json(run/'autonomous_state.json',state)
             if figure_record is not None and figure_record['status']!='MODEL_FIGURE_PASS':
-                raise ValueError('Source-bound figure delta requires scientific revision; unchanged unit approvals were retained')
+                raise ValueError('Source-bound figure delta requires scientific revision; the exact negative review and affected unit state are retained')
+            if revalidation is not None and number==1:
+                # A valid scientific negative is saved above, then stops here;
+                # it is never a formatting retry or a reason to buy later batches.
+                from coherence_recovery import validate_revalidation
+                validate_revalidation(verdict,revalidation,batch['figure_delta']['placements'],require_withdrawal=True)
+        if revalidation is not None:
+            summary['status']='complete'
+            from coherence_recovery import commit_revalidation
+            first_cache=run/'reports/coherence_cache'/(progress[0]['input_sha256']+'.json')
+            complete_evidence=target.with_name(target.stem+'_pre_resolution.json')
+            atomic_json(complete_evidence,summary)
+            restoration=commit_revalidation(run,revalidation,first_cache,complete_evidence)
+            unit_id=revalidation['packet']['unit_id']
+            if unit_id in requeued:requeued.remove(unit_id)
+            summary['pre_revalidation_snapshot_sha256']=summary['manuscript_snapshot_sha256']
+            final_packets=[]
+            for unit in units(base):
+                current=revalidation['packet']['text'] if unit['id']==unit_id else current_accepted_candidate(run,unit,base)
+                final_packets.append({'unit_id':unit['id'],'heading':unit['heading'],'text':current if current is not None else unit['body'],'review_status':'model_review_passed' if current is not None else 'unreviewed_original'})
+            final_packets=adapt_coherence_packets(final_packets,run)
+            summary['manuscript_snapshot_sha256']=digest(json.dumps(final_packets,sort_keys=True))
+            summary['revalidation']=restoration['resolution_record']
+            from coherence_commit import prepare_and_apply_commit
+            commit_started=True
+            prepare_and_apply_commit(run,state,revalidation,restoration,summary,target)
     except Exception as exc:
-        summary['error']=type(exc).__name__+': '+str(exc)[:500];atomic_json(target,summary);raise
+        summary['status']='incomplete';summary['error']=type(exc).__name__+': '+str(exc)[:500]
+        failure_target=target.with_name(target.stem+'_commit_error.json') if commit_started else target
+        atomic_json(failure_target,summary);raise
     state.pop('coherence_error',None);summary['status']='complete';atomic_json(target,summary)
     return requeued
 
-def run_review(workspace,hours=9,reserve_minutes=40,max_visits=2,new_run=False,translate=True,api_factory=CompatibleAPI,strict_resume=None,continuation=None):
+def run_review(workspace,hours=9,reserve_minutes=40,max_visits=2,new_run=False,translate=True,api_factory=CompatibleAPI,strict_resume=None,continuation=None,coherence_resume=None):
     ws=Path(workspace).resolve()
     if continuation is not None and strict_resume is None:raise ValueError('Continuation requires an existing strict run policy')
     with RunLock(ws/'autonomous.lock'):
@@ -731,6 +774,21 @@ def run_review(workspace,hours=9,reserve_minutes=40,max_visits=2,new_run=False,t
         for key,task in state['tasks'].items():
             if task['status'] in ('pending','retry'):task['preparation_ready']=audit_contract(run,key)['ready']
         if recovery is None:state['work_deadline']=state['deadline']-min(reserve_minutes*60,hours*3600*.15)
+        revalidation=None
+        if coherence_resume is not None:
+            if recovery is None or continuation is None:
+                raise ValueError('Scoped coherence recovery requires the existing strict execution lease')
+            manifest=read(Path(coherence_resume))
+            from coherence_commit import recover_commit
+            already_committed=recover_commit(run,state,manifest)
+            if not already_committed:
+                if effective_deadline(state,work=True)<=time.time():raise TimeoutError('Existing writing window exhausted')
+                from coherence_recovery import prepare_revalidation
+                revalidation=prepare_revalidation(run,manifest)
+                marker=state.get('coherence_revalidation',{})
+                round_number=state.get('coherence_rounds',0)
+                if round_number not in (1,2) or (round_number==2 and (marker.get('binding_sha256')!=revalidation['binding_sha256'] or marker.get('round')!=2)):
+                    raise ValueError('Scoped recovery cannot allocate another coherence round')
         api=api_factory();api.max_tokens=int(os.environ.get('RF_AUTO_OUTPUT_TOKENS','6500'))
         if recovery is not None and hasattr(api,'refresh_allowance_metadata'):
             api.refresh_allowance_metadata(deadline=min(effective_deadline(state,work=True),time.time()+60),stale_only=True)
@@ -740,6 +798,12 @@ def run_review(workspace,hours=9,reserve_minutes=40,max_visits=2,new_run=False,t
         print('Autonomous run: '+str(run)+'; no manual plan filling or sample approval required.',flush=True)
         allunits={u['id']:u for u in units((run/'review_en.tex').read_text(encoding='utf-8'))}
         try:
+            if revalidation is not None:
+                if state['coherence_rounds']==1:
+                    state['coherence_rounds']=2
+                    state['coherence_revalidation']={'binding_sha256':revalidation['binding_sha256'],'round':2,'started_epoch':time.time()}
+                state['phase']='coherence';atomic_json(path,state)
+                coherence_review(run,state,api,revalidation=revalidation)
             while time.time()<effective_deadline(state,work=True):
                 for completed_id,completed_task in state['tasks'].items():
                     if completed_task['status']!='completed':continue

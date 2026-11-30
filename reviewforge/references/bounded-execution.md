@@ -253,3 +253,22 @@ requests even when no HTTP response exists. Keep the original start time and
 all request evidence. Reuse approval only through the existing independent
 source/context/candidate receipt verifier. A source revision is not a new
 translation allowance.
+
+### Partial-window figure coherence recovery
+
+A batch contains only its declared windows. Supply a source-bound complete figure
+inventory with owning unit IDs, exact float environments and literal references;
+never infer manuscript-wide absence from one batch. A local unit pass can remain
+pending a global issue without rewriting its text. Scoped recovery must bind the
+actual prior passing response, exact negative cache and unchanged source/contract.
+Use the remaining original global round, with an idempotent same-round marker;
+never allocate another visit, review cap or execution deadline.
+
+A real retained conflict or failed figure check is a valid scientific negative,
+not malformed JSON. Save it and stop, without a formatting retry or later paid
+batches. Select immutable placement passage IDs rather than retyping LaTeX.
+Restore a pending local pass only after an actual independent explicit withdrawal
+and every expected global batch cache verifies against the complete source
+snapshot. Retain the negative history and raw response provenance. Journal the
+record/state/report commit before mutation, verify old-or-new hashes on recovery,
+and resume an interrupted commit without another model call.
