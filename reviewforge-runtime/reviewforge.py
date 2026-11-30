@@ -220,6 +220,25 @@ class CompatibleAPI:
             until,category,subtype=min(waiting,key=lambda row:row[0])
             raise ProviderCooldown(until,dispatch_count=dispatch_count,category=category,subtype=subtype)
 
+    def allowed_rate_retry_ready(self):
+        """Read-only local eligibility for another authorized free account; no probe."""
+        from account_cycles import is_tokenharbor_free
+        from provider_errors import ProviderCooldown
+        models=(self.model,self.reviewer_model,self.fallback_model,getattr(self,'request_model',None))
+        if self.weekly_accounts is None or not all(is_tokenharbor_free(self.base,model) for model in models if model is not None):return False
+        try:
+            self.transport_admission()
+            now=time.time()
+            for index,key in enumerate(self.keys):
+                if authorization_key_error(key):continue
+                if self.key_cooldowns.get(index,0)>now:continue
+                if self.allowance_metadata.skip_reason(self.base,key):continue
+                if self.weekly_accounts.blocked(self.base,key):continue
+                return True
+        except (ProviderCooldown,ValueError,OSError):
+            return False
+        return False
+
     def prime_free_accounts(self,deadline=None,only_indices=None):
         """Activate only unobserved free accounts; never call a paid route."""
         if self.weekly_accounts is None:return []

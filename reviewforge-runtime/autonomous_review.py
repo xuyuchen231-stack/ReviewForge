@@ -331,7 +331,7 @@ def checkpoint_call(api,state,path,system,payload,role):
         atomic_json(path,state)
         print('Provider rate limit; respecting saved cooldown before the same request.',flush=True)
     from provider_wait import call_with_provider_wait
-    try:result=call_with_provider_wait(send_once,deadline=budget,on_wait=provider_wait,retry_state=retry_state)
+    try:result=call_with_provider_wait(send_once,deadline=budget,on_wait=provider_wait,retry_state=retry_state,retry_ready=getattr(api,'allowed_rate_retry_ready',None))
     except ProviderCooldown as exc:
         from strict_resume import mark_cooldown_dispatch
         mark_cooldown_dispatch(state,path,reservation_sequence,exc)

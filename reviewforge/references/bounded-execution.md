@@ -290,3 +290,11 @@ is terminal for that unchanged request. Keep all HTTP refusal and reservation
 records. Do not infer zero dispatch from error text, classify a temporary limit
 as weekly exhaustion, reset cooldowns, or retry unrelated network/scientific
 errors under this policy.
+
+Account-specific cooldowns must not block an otherwise locally eligible
+authorized free pool. During a typed rate wait, pure local admission may select
+another configured free account; retain the refused account's exact cooldown
+and all shared dispatch counts. This is not a model probe, a cooldown reset,
+or proof that the provider will accept another account. If no account is due,
+keep waiting within the same deadline; provider/global refusals still exhaust
+the same bounded request allowance.

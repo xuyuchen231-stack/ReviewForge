@@ -57,6 +57,31 @@ class ProviderWaitTests(unittest.TestCase):
         with self.assertRaises(ProviderCooldown):
             self.helper()(operation,deadline=125,on_wait=records.append,sleep=lambda delay:now.__setitem__(0,now[0]+delay),clock=lambda:now[0])
         self.assertEqual(len(calls),1);self.assertLessEqual(now[0],125);self.assertTrue(records)
+    def test_ready_allowed_account_retries_without_waiting_failed_account(self):
+        now=[100.0];calls=[];state={}
+        def operation():
+            calls.append(1)
+            if len(calls)==1:raise ProviderCooldown(2800,dispatch_count=1,category='account',subtype='rate_limit')
+            return 'same payload result'
+        result=self.helper()(operation,deadline=4000,on_wait=lambda row:self.fail('Other allowed account is ready'),retry_state=state,retry_ready=lambda:True,sleep=lambda delay:self.fail('No 45 minute wait'),clock=lambda:now[0])
+        self.assertEqual(result,'same payload result');self.assertEqual(len(calls),2)
+        self.assertEqual(state['rate_limit_dispatches'],1)
+    def test_all_allowed_accounts_cooling_preserves_retry_wait(self):
+        now=[100.0];waits=[];calls=[]
+        def operation():
+            calls.append(1)
+            if len(calls)==1:raise ProviderCooldown(145,dispatch_count=1,category='account',subtype='rate_limit')
+            return 'ok'
+        def sleep(delay):waits.append(delay);now[0]+=delay
+        self.assertEqual(self.helper()(operation,deadline=200,on_wait=lambda row:None,retry_ready=lambda:False,sleep=sleep,clock=lambda:now[0]),'ok')
+        self.assertEqual(waits,[20,20,5]);self.assertEqual(len(calls),2)
+    def test_switching_ready_accounts_keeps_three_refusal_cap(self):
+        calls=[];state={}
+        def operation():
+            calls.append(1);raise ProviderCooldown(2800,dispatch_count=1,category='account',subtype='rate_limit')
+        with self.assertRaises(ProviderRetryLimit):
+            self.helper()(operation,deadline=4000,on_wait=lambda row:None,retry_state=state,retry_ready=lambda:True,sleep=lambda delay:self.fail('Ready pool'),clock=lambda:100)
+        self.assertEqual(len(calls),3);self.assertEqual(state['rate_limit_dispatches'],3)
     def test_network_dispatch_and_string_lookalikes_are_not_retried(self):
         for error in (ProviderCooldown(101,dispatch_count=1,category='network'),RuntimeError('Provider rate limit (429); respect Retry-After: 1'),ValueError('malformed JSON')):
             with self.subTest(error=type(error).__name__),self.assertRaises(type(error)):

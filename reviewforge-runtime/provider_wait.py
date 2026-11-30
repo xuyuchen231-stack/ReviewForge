@@ -3,7 +3,7 @@ import time
 from provider_errors import ProviderCooldown,ProviderRetryLimit
 
 def call_with_provider_wait(operation, *, deadline, on_wait, retry_state=None,
-                            sleep=None, clock=None, max_rate_limit_dispatches=3):
+                            sleep=None, clock=None, max_rate_limit_dispatches=3, retry_ready=None):
     """Retry the identical operation after account cooldown; never parse error text.
 
     The caller may share retry_state across format attempts in one logical call.
@@ -26,12 +26,14 @@ def call_with_provider_wait(operation, *, deadline, on_wait, retry_state=None,
                 count+=1
                 retry_state['rate_limit_dispatches']=count
             if count>=max_rate_limit_dispatches:raise ProviderRetryLimit(count,max_rate_limit_dispatches) from exc
+            observed=clock()
             until=exc.retry_not_before_epoch
             # A stale zero-dispatch admission must still yield, never hot loop.
             until=max(until,clock()+1)
             while True:
                 now=clock();end=budget()-2
                 if now>=end:raise
+                if retry_ready is not None and (exc.dispatch_count or now>observed) and retry_ready() is True:break
                 if now>=until:break
                 delay=min(20,until-now,end-now)
                 on_wait({'status':'WAITING_FOR_PROVIDER','category':exc.category,
