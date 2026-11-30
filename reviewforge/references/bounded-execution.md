@@ -281,3 +281,12 @@ label both pending and do not mutate native approvals. After actual global
 clearance, derive the same local receipt identity while retaining all negative
 and resolution history. Changed body text, source contracts or local verdicts
 still invalidate reuse.
+
+Temporary HTTP 429 refusals carry typed, dispatch-aware rate-limit evidence.
+Checkpoint calls wait in the same process until the saved retry time, within
+the existing execution/delivery deadline. A persisted request binding shares
+the three-refusal cap across format feedback and restarts; reaching the cap
+is terminal for that unchanged request. Keep all HTTP refusal and reservation
+records. Do not infer zero dispatch from error text, classify a temporary limit
+as weekly exhaustion, reset cooldowns, or retry unrelated network/scientific
+errors under this policy.

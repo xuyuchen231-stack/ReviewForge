@@ -306,15 +306,32 @@ def checkpoint_call(api,state,path,system,payload,role):
     state['request_table_bytes_saved']=before_table_bytes-state['request_payload_bytes']
     reservation_sequence=None
     state['last_request_binding']=digest(json.dumps([system,encoded_payload,role],ensure_ascii=False,separators=(',',':')))
-    if state.get('strict_resume_budget'):
-        if hasattr(api,'refresh_allowance_metadata'):
-            api.refresh_allowance_metadata(deadline=min(budget,time.time()+60),stale_only=True)
-        if hasattr(api,'transport_admission'):api.transport_admission()
-        from strict_resume import reserve_request
-        reservation_sequence=reserve_request(state,path,role,payload)
-    state['requests_attempted']=state.get('requests_attempted',0)+1;state['last_request_role']=role;state['last_request_started']=time.time();atomic_json(path,state)
-    api.call_timeout=request_budget;api.request_timeout=max(1,min(300 if whole_unit else 150,int(remaining)));api.deadline=min(budget,time.time()+request_budget)
-    try:result=api.chat(system,encoded_payload,role=role)
+    if state.get('strict_resume_budget') and hasattr(api,'refresh_allowance_metadata'):
+        api.refresh_allowance_metadata(deadline=min(budget,time.time()+60),stale_only=True)
+    # Formatting feedback does not create a fresh provider-refusal allowance.
+    retry_payload={k:v for k,v in payload.items() if k!='format_retry'}
+    retry_binding=digest(json.dumps([system,encode_context_payload(retry_payload),role],ensure_ascii=False,separators=(',',':')))
+    retry_state=state.setdefault('provider_wait_attempts',{}).setdefault(retry_binding,{})
+    def send_once():
+        nonlocal reservation_sequence
+        left=budget-time.time()
+        if left<=2:raise TimeoutError('Run time budget reached before provider retry')
+        if state.get('strict_resume_budget'):
+            if hasattr(api,'transport_admission'):api.transport_admission()
+            if reservation_sequence is None:
+                from strict_resume import reserve_request
+                reservation_sequence=reserve_request(state,path,role,payload)
+        state['requests_attempted']=state.get('requests_attempted',0)+1
+        state['last_request_role']=role;state['last_request_started']=time.time();atomic_json(path,state)
+        api.call_timeout=request_budget;api.request_timeout=max(1,min(300 if whole_unit else 150,int(left)))
+        api.deadline=min(budget,time.time()+request_budget)
+        return api.chat(system,encoded_payload,role=role)
+    def provider_wait(record):
+        state['provider_wait']={**record,'request_binding':retry_binding,'phase':state.get('phase'),'role':role}
+        atomic_json(path,state)
+        print('Provider rate limit; respecting saved cooldown before the same request.',flush=True)
+    from provider_wait import call_with_provider_wait
+    try:result=call_with_provider_wait(send_once,deadline=budget,on_wait=provider_wait,retry_state=retry_state)
     except ProviderCooldown as exc:
         from strict_resume import mark_cooldown_dispatch
         mark_cooldown_dispatch(state,path,reservation_sequence,exc)
@@ -322,6 +339,10 @@ def checkpoint_call(api,state,path,system,payload,role):
     except TimeoutError as exc:
         if time.time()>=budget-2:raise
         raise RuntimeError('API attempts failed: request timeout before run deadline') from exc
+    finally:
+        # Includes the terminal third refusal; never lose a cap on restart.
+        atomic_json(path,state)
+    state.pop('provider_wait',None)
     response_folder=Path(path).parent/'api_responses';response_folder.mkdir(exist_ok=True)
     response_file=response_folder/('%06d.txt'%state['requests_attempted']);response_file.write_text(result,encoding='utf-8')
     state['last_response_file']=str(response_file.relative_to(Path(path).parent));state['last_finish_reason']=getattr(api,'last_finish_reason',None)

@@ -214,10 +214,11 @@ class CompatibleAPI:
             until=max(cooldown,quota_until)
             if until<=now:return
             category='quota' if quota_until>=cooldown and quota_blocked else ('network' if self.key_statuses.get(index)=='temporary_network_failure' else 'account')
-            waiting.append((until,category))
+            subtype='rate_limit' if dispatch_count==0 and category=='account' and self.key_statuses.get(index)=='temporary_rate_limit' else None
+            waiting.append((until,category,subtype))
         if waiting:
-            until,category=min(waiting)
-            raise ProviderCooldown(until,dispatch_count=dispatch_count,category=category)
+            until,category,subtype=min(waiting,key=lambda row:row[0])
+            raise ProviderCooldown(until,dispatch_count=dispatch_count,category=category,subtype=subtype)
 
     def prime_free_accounts(self,deadline=None,only_indices=None):
         """Activate only unobserved free accounts; never call a paid route."""
@@ -459,7 +460,8 @@ class CompatibleAPI:
                             self.key_cooldowns[key_index]=saved['retry_after_epoch'];self.key_statuses[key_index]=status
                             delay=max(1,math.ceil(saved['retry_after_epoch']-time.time()))
                             if status=='key_spend_cap':raise RuntimeError('TokenHarbor key spending cap reached; respect Retry-After: '+str(delay)) from None
-                            raise RuntimeError('Provider rate limit (429); respect Retry-After: '+str(delay)) from None
+                            from provider_errors import ProviderCooldown
+                            raise ProviderCooldown(saved['retry_after_epoch'],dispatch_count=dispatches,category='account',subtype='rate_limit' if dispatches==1 else None) from None
                     if exc.code == 429:
                         retry = exc.headers.get('Retry-After', '')
                         if allow_rate_failover and len(self.keys) > 1:

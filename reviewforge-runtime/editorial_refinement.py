@@ -22,6 +22,10 @@ def session_deadline(hours=None, until_complete=False, now=None):
 
 def request_failure(exc):
     """Allowlisted diagnostics only: never persist upstream bodies or credentials."""
+    if type(exc).__name__=='ProviderRetryLimit':return {'category':'provider_retry_budget_exhausted','error_type':'ProviderRetryLimit'}
+    if getattr(exc,'subtype',None)=='rate_limit':
+        import math,time
+        return {'category':'rate_limit','error_type':type(exc).__name__,'retry_after_seconds':max(1,math.ceil(exc.retry_not_before_epoch-time.time()))}
     message = str(exc)
     category = 'unknown'
     if 'free_models_disabled' in message:

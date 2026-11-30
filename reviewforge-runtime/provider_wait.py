@@ -1,0 +1,44 @@
+"""Bounded same-process retries for trusted provider rate-limit evidence only."""
+import time
+from provider_errors import ProviderCooldown,ProviderRetryLimit
+
+def call_with_provider_wait(operation, *, deadline, on_wait, retry_state=None,
+                            sleep=None, clock=None, max_rate_limit_dispatches=3):
+    """Retry the identical operation after account cooldown; never parse error text.
+
+    The caller may share retry_state across format attempts in one logical call.
+    Every failed HTTP dispatch remains in the caller's journal/reservations.
+    """
+    sleep=time.sleep if sleep is None else sleep
+    clock=time.time if clock is None else clock
+    retry_state={} if retry_state is None else retry_state
+    def budget():return deadline() if callable(deadline) else deadline
+    while True:
+        count=retry_state.get('rate_limit_dispatches',0)
+        if count>=max_rate_limit_dispatches:raise ProviderRetryLimit(count,max_rate_limit_dispatches)
+        try:return operation()
+        except ProviderCooldown as exc:
+            if exc.subtype!='rate_limit':raise
+            count=retry_state.get('rate_limit_dispatches',0)
+            if exc.dispatch_count:
+                # Only one HTTP 429 produced this typed exception. Earlier
+                # dispatches in this operation have separate transport evidence.
+                count+=1
+                retry_state['rate_limit_dispatches']=count
+            if count>=max_rate_limit_dispatches:raise ProviderRetryLimit(count,max_rate_limit_dispatches) from exc
+            until=exc.retry_not_before_epoch
+            # A stale zero-dispatch admission must still yield, never hot loop.
+            until=max(until,clock()+1)
+            while True:
+                now=clock();end=budget()-2
+                if now>=end:raise
+                if now>=until:break
+                delay=min(20,until-now,end-now)
+                on_wait({'status':'WAITING_FOR_PROVIDER','category':exc.category,
+                         'subtype':exc.subtype,'dispatch_count':exc.dispatch_count,
+                         'rate_limit_dispatches':count,
+                         'retry_not_before_epoch':exc.retry_not_before_epoch,
+                         'original_budget_deadline':budget(),
+                         'observed_at_epoch':now,'wait_seconds':delay})
+                sleep(delay)
+            if clock()>=budget()-2:raise

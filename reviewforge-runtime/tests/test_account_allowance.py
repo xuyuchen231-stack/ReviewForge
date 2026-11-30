@@ -91,7 +91,11 @@ class AccountAllowance(unittest.TestCase):
             calls.append(request);raise urllib.error.HTTPError(request.full_url,429,'Too Many Requests',headers,io.BytesIO(body))
         started=time.time()
         with patch.object(runtime,'open_chat_response',side_effect=opened),contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaisesRegex(RuntimeError,'Retry-After: 2'):api.chat('offline','offline')
+            from provider_errors import ProviderCooldown
+            with self.assertRaisesRegex(ProviderCooldown,'Retry-After: 2') as caught:api.chat('offline','offline')
+        self.assertEqual(caught.exception.subtype,'rate_limit')
+        self.assertEqual(caught.exception.dispatch_count,1)
+        self.assertEqual(caught.exception.category,'account')
         self.assertEqual(len(calls),1,'Do not rotate accounts or fall back on ordinary rate limit')
         self.assertLess(api.key_cooldowns[0]-started,5)
         data=json.loads((self.root/'health.json').read_text());row=next(iter(data.values()))
