@@ -76,7 +76,7 @@ class StrictResume:
             self.state.setdefault('strict_stale_activity_diagnosis',[]).extend({'unit_id':key,'boundary_sha256':sha(boundary_path),'reason':'saved provider-backoff flag after all HTTP reservations finished; no visit refunded'} for key in stale)
             for key in stale:self.state['tasks'][key]['in_flight']=False
         if self.state.get('calls',0)<sum(row.get('successful_return_calls',0) for row in mapping['units'].values()):raise ValueError('Saved cumulative calls are below historical evidence')
-        budget=self.state.get('strict_resume_budget')
+        budget=self.state.get('strict_resume_budget');resuming_existing_budget=bool(budget)
         if budget and budget.get('policy_sha256')!=self.policy_sha:raise ValueError('Strict recovery policy changed')
         if not budget:
             budget={'policy_sha256':self.policy_sha,'mapping_sha256':sha(mapping_path),'units':{},'reservations':[],
@@ -91,9 +91,17 @@ class StrictResume:
         self.pending={}
         for key,item in policy.get('pending_reviews',{}).items():
             if key not in self.units:raise ValueError('Unknown pending review unit')
-            candidate_path=checked(self.base,item['candidate']);receipt=read(checked(self.base,item['receipt']))
+            candidate_path=checked(self.base,item['candidate']);receipt_path=checked(self.base,item['receipt'])
+            receipt=read(receipt_path);receipt_sha256=sha(receipt_path)
             candidate=candidate_path.read_text(encoding='utf-8')
             raw_path=self.run/'synthesis_candidates'/(key+'.tex');record_path=raw_path.with_suffix('.json');record=read(record_path)
+            # A recovery packet is an interrupted-stage continuation, not a reusable
+            # invitation to re-review a scientific rejection or undo a revocation.
+            # Native result writers may omit the temporary receipt field; the
+            # persisted same-policy budget still proves this recovery already began.
+            if record.get('status')!='review_pending' and (
+                    record.get('strict_pending_receipt_sha256')==receipt_sha256 or resuming_existing_budget):
+                continue
             from synthesis_pipeline import contract_digest,matrix_for_unit,unit_evidence
             plan=read(self.run/'synthesis_plan.json');argument=next(u for u in plan['units'] if u['id']==key)
             current=contract_digest(plan,matrix_for_unit(self.run,key),unit_evidence(self.run,self.units[key],argument),key)
@@ -112,7 +120,7 @@ class StrictResume:
             if record.get('source_sha256')!=digest(original) or record.get('contract_sha256')!=current:raise ValueError('Saved pending review contract changed')
             if record.get('status')=='model_review_passed':continue
             raw_path.write_bytes(candidate.encode('utf-8'))
-            record.update(status='review_pending',candidate_sha256=digest(candidate),strict_pending_receipt_sha256=sha(checked(self.base,item['receipt'])))
+            record.update(status='review_pending',candidate_sha256=digest(candidate),strict_pending_receipt_sha256=receipt_sha256)
             atomic_json(record_path,record)
             self.pending[key]=candidate
         from reviewforge import atomic_json
