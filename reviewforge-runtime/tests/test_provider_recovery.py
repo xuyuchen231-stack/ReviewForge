@@ -106,6 +106,90 @@ class DeferredReceiptTests(unittest.TestCase):
         expected=copy.deepcopy(before);expected['provider_wait_attempts'][f[3]]['deferred_retry']=f[6]['deferred_retry']
         self.assertEqual(state,expected);self.assertEqual(json.loads(f[1].read_text()),state)
 
+    def successor_fixture(self):
+        f=self.fixture();root,path,state,binding,old_path,old_receipt,_,journal,physical=f
+        old_retry=copy.deepcopy(state['provider_wait_attempts'][binding])
+        old_retry['rate_limit_dispatches']=4
+        old_retry['deferred_retry'].update(used=True,used_at_epoch=123)
+        old_retry['last_rate_limit']={'retry_not_before_epoch':134,'dispatch_count':1,'rate_limit_dispatches':4}
+        state['provider_wait_attempts'][binding]=old_retry
+        token={'request_id':'r3','binding':binding,'scope':'transport','role':'reviewer','started_epoch':124}
+        with journal.open('a') as stream:
+            for row in ({**token,'status':'STARTED'},{**token,'status':'REFUSED','error_type':'HTTP 429','charge_unknown':False,'usage':{}}):
+                stream.write(json.dumps(row)+'\n')
+        write(physical,{'total':4,'chargeable_or_unknown':0})
+        auth={'version':1,'authorization':'explicit_user_continuation','started_epoch':2001,
+              'work_deadline_epoch':3801,'deadline_epoch':3901,'strict_budget_sha256':canonical_sha(state['strict_resume_budget'])}
+        auth_path=root/'next_authorization.json';write(auth_path,auth)
+        state['active_execution_lease']={'manifest_sha256':file_sha(auth_path),'work_deadline_epoch':3801,'deadline_epoch':3901}
+        receipt=copy.deepcopy(old_receipt);raw=journal.read_bytes()
+        snapshot={k:copy.deepcopy(v) for k,v in old_retry.items() if k!='deferred_retry_history'}
+        receipt.update(authorization_sha256=file_sha(auth_path),execution_deadline_epoch=3901,request_deadline_epoch=3801,
+             baseline_rate_dispatches=4,not_before_epoch=137,
+             predecessor={'retry_state_sha256':canonical_sha(snapshot),'receipt_sha256':old_retry['deferred_retry']['grant_binding'],
+                          'history_length':0,'history_sha256':canonical_sha([])})
+        receipt['journal'].update(prefix_bytes=len(raw),prefix_sha256=hashlib.sha256(raw).hexdigest(),refusal_ids=['r0','r1','r2','r3'])
+        receipt['physical_budget'].update(sha256=file_sha(physical),baseline_total=4)
+        receipt['header_evidence'][0].update(observed_at_epoch=124,provider_retry_not_before_epoch=134)
+        receipt_path=root/'next/deferred_rate_retry.json';write(receipt_path,receipt);write(path,state)
+        return root,path,state,binding,receipt_path,receipt,old_retry,journal,physical
+    def test_successor_preparation_is_pure_and_archives_exact_consumed_predecessor(self):
+        from provider_recovery import prepare_deferred_retry,validate_deferred_retry
+        f=self.successor_fixture();before=copy.deepcopy(f[2]);raw=f[1].read_bytes()
+        proposed=prepare_deferred_retry(f[2],f[1],f[4],file_sha(f[4]),3801)
+        self.assertEqual(f[2],before);self.assertEqual(f[1].read_bytes(),raw)
+        self.assertEqual(proposed['rate_limit_dispatches'],4);self.assertEqual(proposed['last_rate_limit'],f[6]['last_rate_limit'])
+        snapshot={k:v for k,v in f[6].items() if k!='deferred_retry_history'}
+        self.assertEqual(proposed['deferred_retry_history'],[{'snapshot':snapshot,'snapshot_sha256':canonical_sha(snapshot),'receipt_sha256':snapshot['deferred_retry']['grant_binding']}])
+        self.assertFalse(proposed['deferred_retry']['used']);self.assertEqual(proposed['deferred_retry']['baseline_rate_dispatches'],4)
+        self.assertEqual(validate_deferred_retry(f[2],f[1],f[3],proposed,3801),f[5])
+    def test_successor_grant_only_appends_history_and_replaces_consumed_grant(self):
+        from provider_recovery import grant_deferred_retry
+        f=self.successor_fixture();before=copy.deepcopy(f[2])
+        with patch('provider_recovery.time.time',return_value=2100):
+            grant_deferred_retry(f[2],f[1],f[4],file_sha(f[4]),3801)
+        current=f[2]['provider_wait_attempts'][f[3]]
+        self.assertEqual(current['rate_limit_dispatches'],4);self.assertEqual(current['last_rate_limit'],f[6]['last_rate_limit'])
+        before['provider_wait_attempts'][f[3]]=copy.deepcopy(current)
+        self.assertEqual(f[2],before);self.assertEqual(json.loads(f[1].read_text()),f[2])
+    def test_successor_cannot_replace_active_grant_or_change_predecessor_and_history(self):
+        from provider_recovery import prepare_deferred_retry,validate_deferred_retry
+        for change in ('unused','snapshot','receipt','missing','same_auth','same_baseline','history'):
+            f=self.successor_fixture();receipt=f[5];retry=f[2]['provider_wait_attempts'][f[3]]
+            if change=='unused':retry['deferred_retry']['used']=False
+            if change=='snapshot':retry['last_rate_limit']['rate_limit_dispatches']=99
+            if change=='receipt':receipt['predecessor']['receipt_sha256']='x'
+            if change=='missing':receipt.pop('predecessor')
+            if change=='same_auth':
+                old=json.loads(Path(retry['deferred_retry']['receipt_path']).read_text())
+                receipt['authorization_sha256']=old['authorization_sha256']
+                f[2]['active_execution_lease'].update(manifest_sha256=old['authorization_sha256'],work_deadline_epoch=old['request_deadline_epoch'],deadline_epoch=old['execution_deadline_epoch'])
+                receipt.update(request_deadline_epoch=old['request_deadline_epoch'],execution_deadline_epoch=old['execution_deadline_epoch'])
+            if change=='same_baseline':receipt['baseline_rate_dispatches']=3
+            if change=='history':retry['deferred_retry_history']=[{'changed':True}]
+            write(f[4],receipt)
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                prepare_deferred_retry(f[2],f[1],f[4],file_sha(f[4]),receipt['request_deadline_epoch'])
+        f=self.successor_fixture();proposed=prepare_deferred_retry(f[2],f[1],f[4],file_sha(f[4]),3801)
+        proposed['deferred_retry_history'][0]['snapshot']['deferred_retry']['used_at_epoch']=124
+        with self.assertRaises(ValueError):validate_deferred_retry(f[2],f[1],f[3],proposed,3801)
+    def test_successor_baseline_must_have_exact_closed_refusals_and_stay_below_physical_cap(self):
+        from provider_recovery import prepare_deferred_retry
+        for change in ('count','open','unknown','physical','limit'):
+            f=self.successor_fixture();retry=f[2]['provider_wait_attempts'][f[3]];receipt=f[5]
+            if change=='count':retry['rate_limit_dispatches']=3
+            elif change=='physical':write(f[8],{'total':4,'chargeable_or_unknown':1});receipt['physical_budget']['sha256']=file_sha(f[8])
+            elif change=='limit':receipt['baseline_rate_dispatches']=24
+            else:
+                rows=[json.loads(line) for line in f[7].read_bytes().splitlines()]
+                if change=='open':rows.pop()
+                if change=='unknown':rows[-1].update(status='FAILED',error_type='TimeoutError',charge_unknown=True)
+                raw=b''.join((json.dumps(row)+'\n').encode() for row in rows);f[7].write_bytes(raw)
+                receipt['journal'].update(prefix_bytes=len(raw),prefix_sha256=hashlib.sha256(raw).hexdigest())
+            write(f[4],receipt)
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                prepare_deferred_retry(f[2],f[1],f[4],file_sha(f[4]),3801)
+
     def checkpoint_fixture(self):
         from synthesis_pipeline import digest
         from evidence_transport import encode_context_payload

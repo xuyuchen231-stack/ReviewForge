@@ -21,7 +21,8 @@ def call_with_provider_wait(operation, *, deadline, on_wait, retry_state=None,
             # this narrow one-use grant may admit post-circuit transport work.
             grant=retry_state.get('deferred_retry')
             valid=(isinstance(grant,dict) and type(grant.get('baseline_rate_dispatches')) is int
-                   and grant['baseline_rate_dispatches']==count==max_rate_limit_dispatches
+                   and 3<=grant['baseline_rate_dispatches']<24
+                   and max_rate_limit_dispatches<=grant['baseline_rate_dispatches']==count
                    and type(grant.get('max_additional_dispatches')) is int
                    and grant['max_additional_dispatches']==1
                    and isinstance(grant.get('grant_binding'),str) and bool(grant['grant_binding'])

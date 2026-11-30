@@ -143,6 +143,24 @@ class ProviderWaitTests(unittest.TestCase):
             with self.subTest(field=field),self.assertRaises(ProviderRetryLimit):
                 self.helper()(lambda:self.fail('Invalid grant cannot dispatch'),deadline=200,on_wait=lambda row:None,retry_state=state,clock=lambda:100)
             self.assertEqual(state['rate_limit_dispatches'],3)
+    def test_verified_baseline_four_admits_one_without_reset_then_five_is_terminal(self):
+        state=self.deferred_state();state['rate_limit_dispatches']=4;state['deferred_retry']['baseline_rate_dispatches']=4
+        calls=[]
+        def operation():
+            calls.append(1);raise ProviderCooldown(145,dispatch_count=1,category='account',subtype='rate_limit')
+        with self.assertRaises(ProviderRetryLimit):
+            self.helper()(operation,deadline=200,on_wait=lambda row:None,retry_state=state,clock=lambda:100)
+        self.assertEqual(calls,[1]);self.assertEqual(state['rate_limit_dispatches'],5)
+        with self.assertRaises(ProviderRetryLimit):
+            self.helper()(operation,deadline=200,on_wait=lambda row:None,retry_state=state,clock=lambda:100)
+        self.assertEqual(calls,[1])
+    def test_verified_baseline_four_success_keeps_existing_format_retry_without_reset(self):
+        state=self.deferred_state();state['rate_limit_dispatches']=4;state['deferred_retry']['baseline_rate_dispatches']=4
+        self.assertEqual(self.helper()(lambda:'returned content',deadline=200,on_wait=lambda row:None,retry_state=state,clock=lambda:100),'returned content')
+        self.assertEqual(state['rate_limit_dispatches'],4);self.assertEqual(state['success_at_count'],4)
+        self.assertEqual(self.helper()(lambda:'format result',deadline=200,on_wait=lambda row:None,retry_state=state,clock=lambda:100),'format result')
+        self.assertEqual(state['rate_limit_dispatches'],4)
+
     def test_network_dispatch_and_string_lookalikes_are_not_retried(self):
         for error in (ProviderCooldown(101,dispatch_count=1,category='network'),RuntimeError('Provider rate limit (429); respect Retry-After: 1'),ValueError('malformed JSON')):
             with self.subTest(error=type(error).__name__),self.assertRaises(type(error)):
