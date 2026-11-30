@@ -190,17 +190,20 @@ def run_units(units,call,directory,context,historical=None,deadline=None,recover
   return _run_units(units,call,directory,context,historical,deadline,recovery)
 
 def _run_units(units,call,directory,context,historical=None,deadline=None,recovery=None):
+ from translation_source_transition import source_binding,source_snapshot,transition_source
  directory=Path(directory);directory.mkdir(parents=True,exist_ok=True);path=directory/'workflow.json';mapping={u['id']:u for u in units}
  if len(mapping)!=len(units):raise ValueError('Duplicate source unit ID')
- binding=sha(json.dumps([context,[(u['id'],source_contract(u)) for u in units]],ensure_ascii=False))
+ binding=source_binding(units,context)
  if path.exists():
   state=json.loads(path.read_text(encoding='utf-8'))
-  if state['binding']!=binding:raise ValueError('Source/context changed; existing budgets preserved')
+  if state['binding']!=binding:
+   if 'source_transition' not in (recovery or {}):raise ValueError('Source/context changed; existing budgets preserved')
+   state=transition_source(units,state,context,directory,recovery['source_transition'],historical)
   if state.get('finished_epoch'):
    for request in state['requests'].values():
     if request['status']=='RETURNED':request.setdefault('applied',True)
  else:
-  state={'binding':binding,'started_epoch':time.time(),'requests':{},'units':{}}
+  state={'binding':binding,'started_epoch':time.time(),'requests':{},'units':{},'source_manifest':source_snapshot(units,context)}
   for u in units:
    r={'source_sha256':source_contract(u),'historical':(historical or {}).get(u['id'],{}),'drafts':[],'reviews':[],'accepted':False,'history':[]}
    prior=u.get('prior')
@@ -223,7 +226,7 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
   if sha(r.get('candidate','').strip())==rejected_hash:
    r['history'].append({'explicit_rejection_revoked_approval':rejected,'prior_receipt':r.get('receipt')})
    r.update(accepted=False,needs_review=False,reason=rejected.get('reason','Explicit rejection'))
- native_roots=list(dict.fromkeys([str(directory)]+(recovery or {}).get('native_archives',[])))
+ native_roots=list(dict.fromkeys([str(directory)]+state.get('native_archives',[])+(recovery or {}).get('native_archives',[])))
  from translation_receipts import invalidate_negative_pairs
  invalidate_negative_pairs(units,state,context,native_roots)
  atomic_json(path,state)
@@ -255,6 +258,7 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
 
  def send(system,payload,role,ids,recovery=False):
   if deadline is not None and time.time()>=deadline:raise ValueError('Existing deadline reached')
+  if state.get('source_transition'):payload=dict(payload,source_revision_binding=state['binding'])
   key=sha(json.dumps([system,payload,role],ensure_ascii=False,sort_keys=True));cache=directory/'responses'/(key+'.json');cache.parent.mkdir(exist_ok=True)
   if cache.exists():
    r=json.loads(cache.read_text(encoding='utf-8'))

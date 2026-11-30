@@ -14,6 +14,7 @@ import threading
 import time
 import uuid
 
+from execution_lease import effective_deadline
 from provider_errors import ProviderCooldown
 from cooldown_stage import remember_cooldown,resumable_key,clear_cursor
 from reviewforge import CompatibleAPI, atomic_json, extract_json, load_env, encode_model_payload
@@ -271,7 +272,7 @@ def compact_evidence_payload(payload):
     return result if len(json.dumps(result,ensure_ascii=False))<len(json.dumps(payload,ensure_ascii=False)) else payload
 
 def checkpoint_call(api,state,path,system,payload,role):
-    budget=state.get('work_deadline',state['deadline']) if state.get('phase')!='delivery' else state['deadline']
+    budget=effective_deadline(state,work=state.get('phase')!='delivery')
     budget=min(budget,state.get('delivery_request_deadline',budget))
     remaining=budget-time.time()
     if remaining<=2:raise TimeoutError('Run time budget reached before new request')
@@ -288,6 +289,12 @@ def checkpoint_call(api,state,path,system,payload,role):
     if payload.get('editorial_revision') is True:
         api.thinking_mode='disabled';api.reasoning_effort=None
         api.max_tokens=2500 if role=='reviewer' else max(getattr(api,'max_tokens',0),12000)
+    translation=state.get('phase')=='delivery' and 'translation_request' in payload
+    if translation:
+        # The delivery wrapper is intentionally opaque to bilingual_provider;
+        # retain its established bounded policy rather than manuscript-review caps.
+        api.max_tokens=1200 if role=='reviewer' else 4000
+        api.thinking_mode='disabled';api.reasoning_effort=None
     api.request_stage='preparation' if preparation else ('coherence' if coherence else 'manuscript')
     api.request_provider=os.environ.get('RF_PREPARATION_PROVIDER','primary') if preparation else (os.environ.get('RF_COHERENCE_PROVIDER','primary') if coherence else None)
     api.request_model=(os.environ.get('RF_COHERENCE_MODEL') or getattr(api,'reviewer_model',getattr(api,'model',None))) if coherence else ((os.environ.get('RF_PREPARATION_MODEL') or getattr(api,'reviewer_model',None)) if preparation else None)
@@ -339,7 +346,7 @@ def structured_call(api,state,path,system,payload,required_key,role='writer',val
             try:raw=checkpoint_call(api,state,path,system,request,role)
             except ProviderCooldown as exc:
                 if role=='reviewer' and response_files and exc.dispatch_count==0:
-                    budget=state.get('work_deadline',state['deadline']) if state.get('phase')!='delivery' else state['deadline']
+                    budget=effective_deadline(state,work=state.get('phase')!='delivery')
                     budget=min(budget,state.get('delivery_request_deadline',budget))
                     until=min(exc.retry_not_before_epoch,budget)
                     state['format_cooldown_wait']={'response_files':list(response_files),'negative_review_observed':negative_review,
@@ -568,7 +575,7 @@ def assemble(run,state):
 def heartbeat(stop,state,run):
     while not stop.wait(20):
         done=sum(t['status']=='completed' for t in state['tasks'].values())
-        print(f'[heartbeat] phase={state.get("phase")} unit={state.get("active_unit","-")} completed={done}/{len(state["tasks"])} calls={state.get("calls",0)} attempts={state.get("requests_attempted",0)} source={state.get("active_source","-")} request_elapsed={max(0,int(time.time()-state.get("last_request_started",time.time())))}s request_budget={state.get("request_budget_seconds",0)}s remaining={max(0,int(state["deadline"]-time.time()))}s',flush=True)
+        print(f'[heartbeat] phase={state.get("phase")} unit={state.get("active_unit","-")} completed={done}/{len(state["tasks"])} calls={state.get("calls",0)} attempts={state.get("requests_attempted",0)} source={state.get("active_source","-")} request_elapsed={max(0,int(time.time()-state.get("last_request_started",time.time())))}s request_budget={state.get("request_budget_seconds",0)}s remaining={max(0,int(effective_deadline(state)-time.time()))}s',flush=True)
         atomic_json(run/'heartbeat.json',{'utc':datetime.datetime.now(datetime.timezone.utc).isoformat(),'phase':state.get('phase'),'unit':state.get('active_unit'),'completed':done,'calls':state.get('calls',0)})
 
 def coherence_batches(packets,max_chars=32000):
@@ -624,6 +631,8 @@ def coherence_review(run,state,api):
         reviewed=body is not None
         if body is None:body=unit['body']
         packets.append({'unit_id':unit['id'],'heading':unit['heading'],'text':body,'review_status':'model_review_passed' if reviewed else 'unreviewed_original'})
+    from figure_adaptation import adapt_coherence_packets,augment_coherence_batch,validate_figure_checks,record_figure_review
+    packets=adapt_coherence_packets(packets,run)
     batches=coherence_batches(packets)
     prompt='''Review cross-subsection coherence of this scientific review. Source entailment was
 assessed locally and is not certified here. Inspect contradictions, repeated definitions, incompatible
@@ -660,6 +669,9 @@ to agree with an unsupported original assertion. Do not reward length or manufac
                 annotated.append({**packet,'passage_options':options})
             from study_registry import load_registry,compact_facts
             batch={**batch,'units':annotated,'canonical_studies':compact_facts(load_registry(run),{k for p in batch['units'] for k in citekeys(p['text'])})}
+            batch,figure_suffix=augment_coherence_batch(batch,run,number=number)
+            review_prompt=prompt+figure_suffix
+            figure_record=None
             def validate_coherence(verdict):
                 if not isinstance(verdict.get('issues'),list):return False
                 for issue in verdict['issues']:
@@ -672,8 +684,8 @@ to agree with an unsupported original assertion. Do not reward length or manufac
                     related=list(dict.fromkeys(k for k in related if k!=issue['passage_id']))
                     if issue['severity']=='major' and not related and issue.get('self_conflict') is not True:raise ValueError('A major conflict needs a second passage ID or an explained self_conflict inside the selected passage; otherwise use minor')
                     issue['passage']=selected['passage'];issue['related_passages']=[locations[k] for k in related]
-                return True
-            key=digest(json.dumps({'version':5,'prompt':prompt,'batch':batch,'requested_model':os.environ.get('RF_COHERENCE_MODEL') or getattr(api,'reviewer_model',getattr(api,'model',None)),'thinking_mode':os.environ.get('RF_COHERENCE_THINKING','disabled'),'reasoning_effort':os.environ.get('RF_COHERENCE_REASONING_EFFORT','low') if os.environ.get('RF_COHERENCE_THINKING','disabled')=='enabled' else None},sort_keys=True));cache=run/'reports/coherence_cache'/(key+'.json');verdict=None
+                return validate_figure_checks(verdict,batch.get('figure_delta'))
+            key=digest(json.dumps({'version':5,'prompt':review_prompt,'batch':batch,'requested_model':os.environ.get('RF_COHERENCE_MODEL') or getattr(api,'reviewer_model',getattr(api,'model',None)),'thinking_mode':os.environ.get('RF_COHERENCE_THINKING','disabled'),'reasoning_effort':os.environ.get('RF_COHERENCE_REASONING_EFFORT','low') if os.environ.get('RF_COHERENCE_THINKING','disabled')=='enabled' else None},sort_keys=True));cache=run/'reports/coherence_cache'/(key+'.json');verdict=None
             if cache.exists():
                 try:
                     saved=read(cache)
@@ -684,27 +696,33 @@ to agree with an unsupported original assertion. Do not reward length or manufac
             if verdict is None:
                 for transport_attempt in range(2):
                     try:
-                        verdict=structured_call(api,state,run/'autonomous_state.json',prompt,batch,'issues',role='reviewer',validator=validate_coherence);break
+                        verdict=structured_call(api,state,run/'autonomous_state.json',review_prompt,batch,'issues',role='reviewer',validator=validate_coherence);break
                     except RuntimeError as exc:
-                        if transport_attempt or not str(exc).startswith('API attempts failed:') or state.get('work_deadline',state['deadline'])-time.time()<=30:raise
+                        if transport_attempt or not str(exc).startswith('API attempts failed:') or effective_deadline(state,work=True)-time.time()<=30:raise
                         print('Coherence service failure; retrying this batch once with remaining budget.',flush=True)
                 atomic_json(cache,{'input_sha256':key,'verdict':verdict,'model':getattr(api,'last_model','unknown'),'expert_verified':False})
+            if batch.get('figure_delta') is not None:
+                figure_record=record_figure_review(run,verdict,batch['figure_delta'],key)
+                summary['figure_adaptation']=figure_record
             issues.extend(verdict['issues']);apply_coherence_findings(run,state,verdict['issues'],requeued,key[:12])
             progress.append({'batch':number,'scope':batch['scope'],'input_sha256':key,'cached':cached,'unit_ids':sorted(shown)})
             summary['completed_batches']=len(progress);atomic_json(target,summary);atomic_json(run/'autonomous_state.json',state)
+            if figure_record is not None and figure_record['status']!='MODEL_FIGURE_PASS':
+                raise ValueError('Source-bound figure delta requires scientific revision; unchanged unit approvals were retained')
     except Exception as exc:
         summary['error']=type(exc).__name__+': '+str(exc)[:500];atomic_json(target,summary);raise
     state.pop('coherence_error',None);summary['status']='complete';atomic_json(target,summary)
     return requeued
 
-def run_review(workspace,hours=9,reserve_minutes=40,max_visits=2,new_run=False,translate=True,api_factory=CompatibleAPI,strict_resume=None):
+def run_review(workspace,hours=9,reserve_minutes=40,max_visits=2,new_run=False,translate=True,api_factory=CompatibleAPI,strict_resume=None,continuation=None):
     ws=Path(workspace).resolve()
+    if continuation is not None and strict_resume is None:raise ValueError('Continuation requires an existing strict run policy')
     with RunLock(ws/'autonomous.lock'):
         recovery=None
         if strict_resume is not None:
             if new_run or max_visits!=2:raise ValueError('Strict recovery preserves the original two-visit run')
             from strict_resume import StrictResume
-            recovery=StrictResume(ws,strict_resume);run,state=recovery.run,recovery.state
+            recovery=(StrictResume(ws,strict_resume,continuation=continuation) if continuation is not None else StrictResume(ws,strict_resume));run,state=recovery.run,recovery.state
         else:run,state=bootstrap(ws,hours,new_run)
         path=run/'autonomous_state.json'
         for unit in units((run/'review_en.tex').read_text(encoding='utf-8')):
@@ -715,14 +733,14 @@ def run_review(workspace,hours=9,reserve_minutes=40,max_visits=2,new_run=False,t
         if recovery is None:state['work_deadline']=state['deadline']-min(reserve_minutes*60,hours*3600*.15)
         api=api_factory();api.max_tokens=int(os.environ.get('RF_AUTO_OUTPUT_TOKENS','6500'))
         if recovery is not None and hasattr(api,'refresh_allowance_metadata'):
-            api.refresh_allowance_metadata(deadline=min(state['work_deadline'],time.time()+60),stale_only=True)
+            api.refresh_allowance_metadata(deadline=min(effective_deadline(state,work=True),time.time()+60),stale_only=True)
         if recovery is None and os.environ.get('RF_TOKENHARBOR_PRIME_ACCOUNTS')=='1' and hasattr(api,'prime_free_accounts'):
-            state['account_initialization']=api.prime_free_accounts(deadline=min(state['work_deadline'],time.time()+60));atomic_json(path,state)
+            state['account_initialization']=api.prime_free_accounts(deadline=min(effective_deadline(state,work=True),time.time()+60));atomic_json(path,state)
         stop=threading.Event();thread=threading.Thread(target=heartbeat,args=(stop,state,run),daemon=True);thread.start()
         print('Autonomous run: '+str(run)+'; no manual plan filling or sample approval required.',flush=True)
         allunits={u['id']:u for u in units((run/'review_en.tex').read_text(encoding='utf-8'))}
         try:
-            while time.time()<state['work_deadline']:
+            while time.time()<effective_deadline(state,work=True):
                 for completed_id,completed_task in state['tasks'].items():
                     if completed_task['status']!='completed':continue
                     reviewed=run/'synthesis_candidates/accepted'/(completed_id+'.json')
@@ -735,7 +753,7 @@ def run_review(workspace,hours=9,reserve_minutes=40,max_visits=2,new_run=False,t
                 resumed_stage_key=resumable_key(state)
                 key=review_only_key or resumed_stage_key or choose_task(state,max_visits)
                 if key is None:
-                    if state.get('coherence_rounds',0)<2 and any(t['status']=='completed' for t in state['tasks'].values()) and time.time()+120<state['work_deadline']:
+                    if state.get('coherence_rounds',0)<2 and any(t['status']=='completed' for t in state['tasks'].values()) and time.time()+120<effective_deadline(state,work=True):
                         state['coherence_rounds']=state.get('coherence_rounds',0)+1;state['phase']='coherence';atomic_json(path,state)
                         try:
                             if coherence_review(run,state,api) and choose_task(state,max_visits):continue
@@ -790,7 +808,7 @@ def run_review(workspace,hours=9,reserve_minutes=40,max_visits=2,new_run=False,t
                                 'successful_calls':state['calls'],'partial_assembly':partial})
                             print('Paused after 3 consecutive dispatched provider failures; original counters and checkpoint retained.',flush=True)
                             return {'status':'paused_provider_failure','report':str(run/'reports/provider_failure.json')}
-                    until=min(exc.retry_not_before_epoch,state['work_deadline'])
+                    until=min(exc.retry_not_before_epoch,effective_deadline(state,work=True))
                     state.update(phase='provider_cooldown',retry_after_epoch=until);atomic_json(path,state)
                     print('['+key+'] Provider cooldown; saved the same visit/stage and retained every request reservation.',flush=True)
                     while time.time()<until:stop.wait(min(20,max(0,until-time.time())))
@@ -806,7 +824,7 @@ def run_review(workspace,hours=9,reserve_minutes=40,max_visits=2,new_run=False,t
                     retry=re.search(r'Retry-After:\s*(\d+)',str(exc),re.I)
                     if '429' in str(exc) and retry:
                         if recovery is None:task['visits']-=1
-                        until=min(time.time()+int(retry.group(1)),state['work_deadline']);state['phase']='accounts_cooling';state['retry_after_epoch']=until;atomic_json(path,state)
+                        until=min(time.time()+int(retry.group(1)),effective_deadline(state,work=True));state['phase']='accounts_cooling';state['retry_after_epoch']=until;atomic_json(path,state)
                         print('All currently usable API accounts are cooling; checkpoint retained.',flush=True)
                         while time.time()<until:stop.wait(min(20,max(0,until-time.time())))
                     elif 'Missing source anchors:' in str(exc) or 'Evidence record blocked after local repair:' in str(exc) or 'Abstract body context incomplete:' in str(exc):task['status']='blocked_evidence'
@@ -823,13 +841,14 @@ def run_review(workspace,hours=9,reserve_minutes=40,max_visits=2,new_run=False,t
                             atomic_json(run/'reports/provider_failure.json',{'status':state['status'],'error':message,'attempts':state['requests_attempted'],'successful_calls':state['calls'],'partial_assembly':partial})
                             print('Paused after 3 consecutive provider failures. Check reports/provider_failure.json; same launcher resumes.',flush=True)
                             return {'status':'paused_provider_failure','report':str(run/'reports/provider_failure.json')}
-                        stop.wait(min(60,max(0,state['work_deadline']-time.time())))
+                        stop.wait(min(60,max(0,effective_deadline(state,work=True)-time.time())))
                 task['in_flight']=False
                 atomic_json(path,state)
                 print(f'[{key}] {task["status"]}; completed={sum(t["status"]=="completed" for t in state["tasks"].values())}/{len(state["tasks"])} calls={state["calls"]}',flush=True)
             state.update(phase='delivery',status='assembling');atomic_json(path,state)
             report=assemble(run,state)
             report['run_started_epoch']=state.get('session_started')
+            if state.get('active_execution_lease'):report['execution_lease']=dict(state['active_execution_lease'])
             output=run/'output'
             from autonomous_delivery import deliver_outputs
             def delivery_chat(system,payload,role):

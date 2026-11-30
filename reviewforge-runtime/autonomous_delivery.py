@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 import time
 import uuid
+from execution_lease import effective_deadline
 from reviewforge import atomic_json
 
 def quarantine_stale_outputs(run):
@@ -23,7 +24,7 @@ def deliver_outputs(run,state,report,chat,translate=True,allow_refinement=True,s
     report['review_zh_build']={'status':'SKIPPED','reason':'No current successful translation'}
     if not report['accepted_units'] and not source_ready:
         report['translation']='not_run_no_accepted_units';return report
-    remaining=state['deadline']-time.time()
+    remaining=effective_deadline(state)-time.time()
     if remaining>30:
         from publication_export import canonicalize_references,prepare_two_column_export,reflow_wide_displays,mark_wide_material,reconcile_pdf_references
         original_blob=(out/'review_en.tex').read_bytes()
@@ -43,7 +44,7 @@ def deliver_outputs(run,state,report,chat,translate=True,allow_refinement=True,s
                 shutil.copyfile(editorial/name,out/'supplement'/name)
             # Reserve build time. Scientific acceptance remains unchanged by editorial review.
             previous_deadline=state.get('delivery_request_deadline')
-            state['delivery_request_deadline']=min(state['deadline']-120,previous_deadline or float('inf'))
+            state['delivery_request_deadline']=min(effective_deadline(state)-120,previous_deadline or float('inf'))
             try:
                 with RunLock(editorial/'editorial.lock'):
                     report['editorial']=refine(source,editorial,chat,deadline=state['delivery_request_deadline'],quality_workspace=run)
@@ -69,8 +70,17 @@ def deliver_outputs(run,state,report,chat,translate=True,allow_refinement=True,s
             try:source,report['figures']=add_planned_figures(source,json.loads((run/'publication_figure_plan.json').read_text(encoding='utf-8')),out)
             except (ValueError,TypeError,ImportError,OSError) as exc:report['figures']={'status':'FAILED','reason':type(exc).__name__+': '+str(exc)[:200],'model_calls':0}
         from compact_publication import compact_figures,column_math
-        source,report['compact_figure_policy']=compact_figures(source,out)
-        source,column_math_count=column_math(source,out,state['deadline'])
+        from figure_adaptation import load_manifest,render_figure_view,require_figure_review,install_assets,adapted_compaction_report
+        figure_manifest=load_manifest(run)
+        if figure_manifest is not None:
+            report['figure_adaptation_review']=require_figure_review(run,figure_manifest)
+            source,report['figure_export_view']=render_figure_view(source,run,figure_manifest)
+            install_assets(out,run,figure_manifest)
+            report['compact_figure_policy']=adapted_compaction_report(source,run,figure_manifest)
+            report['figures']={'status':'PASS','scope':'Source-bound reviewed figure delta; existing body approval unchanged'}
+        else:
+            source,report['compact_figure_policy']=compact_figures(source,out)
+        source,column_math_count=column_math(source,out,effective_deadline(state))
         report['column_math_reflow']=column_math_count
         source,aliases=canonicalize_references(source);report['reference_aliases']=aliases
         source=sorted_citation_groups(source)
@@ -97,18 +107,18 @@ def deliver_outputs(run,state,report,chat,translate=True,allow_refinement=True,s
                 return report
         atomic_json(out/'scientific_quality.json',report['scientific_quality'])
         def build_current():
-            return compile_tex(out,'review_en',timeout_seconds=int(max(1,min(600,state['deadline']-time.time()-15))))
+            return compile_tex(out,'review_en',timeout_seconds=int(max(1,min(600,effective_deadline(state)-time.time()-15))))
         report['review_en_build']=build_current()
         build=report['review_en_build'];layout=build.get('layout',{});adjustments=[]
         eligible=build.get('status')=='PASS' and not layout.get('unresolved') and not layout.get('missing_glyphs') and re.search(r'\\documentclass\s*\[[^]]*\btwocolumn\b[^]]*\]',source)
-        if eligible and layout.get('overflows') and state['deadline']-time.time()>30:
-            source,count=column_math(source,out,state['deadline'])
+        if eligible and layout.get('overflows') and effective_deadline(state)-time.time()>30:
+            source,count=column_math(source,out,effective_deadline(state))
             if count:
                 source=mark_wide_material(source)
                 (out/'review_en.tex').write_bytes(source.encode('utf-8'));adjustments.append('full_width_math_strips:'+str(count))
                 report['review_en_build']=build_current();layout=report['review_en_build'].get('layout',{})
             tiny=layout.get('overflows',[])
-            if report['review_en_build'].get('status')=='PASS' and tiny and not layout.get('unresolved') and not layout.get('missing_glyphs') and all(re.search(r'Overfull \\vbox \((\d+(?:\.\d+)?)pt',w) and float(re.search(r'Overfull \\vbox \((\d+(?:\.\d+)?)pt',w).group(1))<=8 for w in tiny) and state['deadline']-time.time()>30:
+            if report['review_en_build'].get('status')=='PASS' and tiny and not layout.get('unresolved') and not layout.get('missing_glyphs') and all(re.search(r'Overfull \\vbox \((\d+(?:\.\d+)?)pt',w) and float(re.search(r'Overfull \\vbox \((\d+(?:\.\d+)?)pt',w).group(1))<=8 for w in tiny) and effective_deadline(state)-time.time()>30:
                 import math
                 extra=max(3,math.ceil(max(float(re.search(r'Overfull \\vbox \((\d+(?:\.\d+)?)pt',w).group(1)) for w in tiny)))
                 if extra>3:extra+=3  # Leave room for the output routine's baseline adjustment.
@@ -119,8 +129,8 @@ def deliver_outputs(run,state,report,chat,translate=True,allow_refinement=True,s
             saved=run/'reports/layout_original_english.tex';saved.parent.mkdir(exist_ok=True);saved.write_bytes(original_blob)
             report['layout_adaptation']={'adjustments':adjustments,'original_sha256':hashlib.sha256(original_blob).hexdigest(),'export_sha256':hashlib.sha256(source.encode()).hexdigest(),'original_export':str(saved.relative_to(run)),'reason':'Requested columns preserved; wide material reflowed without changing math source.'}
             atomic_json(run/'reports/layout_adaptation.json',report['layout_adaptation'])
-        if state['deadline']-time.time()>30:
-            source,report['review_en_build'],report['citation_order']=reconcile_pdf_references(out,source,report['review_en_build'],build_current,deadline=state['deadline'])
+        if effective_deadline(state)-time.time()>30:
+            source,report['review_en_build'],report['citation_order']=reconcile_pdf_references(out,source,report['review_en_build'],build_current,deadline=effective_deadline(state))
             if report['citation_order']['status'] not in ('PASS','NOT_APPLICABLE'):report['review_en_build']['delivery_ready']=False
         if report.get('layout_adaptation'):
             report['layout_adaptation']['export_sha256']=hashlib.sha256((out/'review_en.tex').read_bytes()).hexdigest()
@@ -164,9 +174,9 @@ def deliver_outputs(run,state,report,chat,translate=True,allow_refinement=True,s
     if report.get('prose_presentation',{}).get('status') in ('FAILED','NEEDS_REVIEW'):
         report['translation']='not_run_presentation_needs_revision'
         return _compact_publication(run,out,report,chat)
-    if not translate or state['deadline']-time.time()<=120:return _compact_publication(run,out,report,chat)
-    remaining=state['deadline']-time.time();build_reserve=min(600,max(30,remaining*.25))
-    translation_deadline=state['deadline']-build_reserve
+    if not translate or effective_deadline(state)-time.time()<=120:return _compact_publication(run,out,report,chat)
+    remaining=effective_deadline(state)-time.time();build_reserve=min(600,max(30,remaining*.25))
+    translation_deadline=effective_deadline(state)-build_reserve
     state['delivery_request_deadline']=translation_deadline
     class API:
         def chat(self,system,user,role='writer'):return chat(system,{'translation_request':user},role)
@@ -177,18 +187,26 @@ def deliver_outputs(run,state,report,chat,translate=True,allow_refinement=True,s
         chinese,report['chinese_prose_presentation']=prose_lists(chinese)
         chinese=sorted_citation_groups(chinese)
         from compact_publication import compact_figures
-        chinese,report['chinese_compact_figure_policy']=compact_figures(chinese,out)
+        from figure_adaptation import load_manifest,localize_checked_figures,adapted_compaction_report
+        figure_manifest=load_manifest(run)
+        if figure_manifest is not None:
+            chinese,report['checked_figure_localization']=localize_checked_figures(chinese,run,figure_manifest)
+            report['chinese_compact_figure_policy']=adapted_compaction_report(chinese,run,figure_manifest)
+            from publication_export import mark_wide_material
+            chinese=mark_wide_material(chinese)
+        else:
+            chinese,report['chinese_compact_figure_policy']=compact_figures(chinese,out)
         (out/'review_zh.tex').write_bytes(chinese.encode('utf-8'))
         report['translation']='generated'
         atomic_json(out/'translation_provenance.json',{'english_sha256':hashlib.sha256(english.encode()).hexdigest(),'chinese_sha256':hashlib.sha256(chinese.encode()).hexdigest(),'expert_verified':False})
     except Exception as exc:
         report['translation']='incomplete';report['translation_error']=type(exc).__name__+': '+str(exc)[:250]
     finally:state.pop('delivery_request_deadline',None)
-    if report['translation']=='generated' and state['deadline']-time.time()>30:
-        report['review_zh_build']=compile_tex(out,'review_zh',timeout_seconds=int(max(1,min(600,state['deadline']-time.time()-15))))
+    if report['translation']=='generated' and effective_deadline(state)-time.time()>30:
+        report['review_zh_build']=compile_tex(out,'review_zh',timeout_seconds=int(max(1,min(600,effective_deadline(state)-time.time()-15))))
         from publication_export import reconcile_pdf_references
-        def build_chinese():return compile_tex(out,'review_zh',timeout_seconds=int(max(1,min(600,state['deadline']-time.time()-15))))
-        chinese,report['review_zh_build'],report['chinese_citation_order']=reconcile_pdf_references(out,chinese,report['review_zh_build'],build_chinese,deadline=state['deadline'],basename='review_zh')
+        def build_chinese():return compile_tex(out,'review_zh',timeout_seconds=int(max(1,min(600,effective_deadline(state)-time.time()-15))))
+        chinese,report['review_zh_build'],report['chinese_citation_order']=reconcile_pdf_references(out,chinese,report['review_zh_build'],build_chinese,deadline=effective_deadline(state),basename='review_zh')
         if report['chinese_citation_order'].get('status') not in ('PASS','NOT_APPLICABLE') or report.get('chinese_prose_presentation',{}).get('status')!='PASS':report['review_zh_build']['delivery_ready']=False
         atomic_json(out/'translation_provenance.json',{'english_sha256':hashlib.sha256(english.encode()).hexdigest(),'chinese_sha256':hashlib.sha256(chinese.encode()).hexdigest(),'formatting_after_translation':['prose_lists','numeric_citation_order'],'expert_verified':False})
     return _compact_publication(run,out,report,chat)

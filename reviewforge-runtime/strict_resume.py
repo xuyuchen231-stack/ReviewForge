@@ -26,7 +26,7 @@ def reserve_request(state,path,role,payload):
     key=state.get('active_unit');row=budget['units'].get(key)
     if row is None:raise ValueError('Unknown strict recovery request unit')
     maximum=2 if role=='writer' else 4
-    used=row[role]+sum(r['unit_id']==key and r['role']==role and not proven_no_http(r) for r in budget['reservations'])
+    used=used_model_calls(state,key,role)
     if used>=maximum:raise StrictBudgetExhausted('Original '+role+' allowance exhausted for '+key)
     budget['reservations'].append({'unit_id':key,'role':role,'reserved_epoch':time.time(),'sequence':len(budget['reservations'])+1})
     from reviewforge import atomic_json
@@ -49,8 +49,25 @@ def mark_cooldown_dispatch(state,path,sequence,error):
     atomic_json(path,state)
     return True
 
+def observed_no_http(state,row):
+    from execution_lease import canonical_sha
+    histories={entry.get('manifest_sha256') for entry in state.get('execution_lease_history',[])}
+    return any(proof.get('type')=='VerifiedJournalNonDispatch' and proof.get('transport_start_count')==0
+               and proof.get('sequence')==row['sequence'] and proof.get('reservation_sha256')==canonical_sha(row)
+               and proof.get('continuation_manifest_sha256') in histories
+               for proof in state['strict_resume_budget'].get('non_dispatch_observations',[]))
+
+def used_model_calls(state,unit_id,role):
+    budget=state['strict_resume_budget']
+    return budget['units'][unit_id][role]+sum(row['unit_id']==unit_id and row['role']==role
+        and not proven_no_http(row) and not observed_no_http(state,row) for row in budget['reservations'])
+
+def remaining_model_calls(state,unit_id,role):
+    if role not in ('writer','reviewer'):raise ValueError('Unknown model budget role')
+    return max(0,(2 if role=='writer' else 4)-used_model_calls(state,unit_id,role))
+
 class StrictResume:
-    def __init__(self,workspace,policy_path):
+    def __init__(self,workspace,policy_path,continuation=None):
         from synthesis_pipeline import digest,units
         self.policy_path=Path(policy_path).resolve();policy=read(self.policy_path)
         self.base=self.policy_path.parent;self.policy_sha=sha(self.policy_path)
@@ -61,6 +78,10 @@ class StrictResume:
         self.run=(ws/pointer['run_directory']).resolve()
         if not self.run.is_relative_to(ws):raise ValueError('Strict run directory escaped workspace')
         self.path=self.run/'autonomous_state.json';self.state=read(self.path)
+        continuation_verified=None
+        if continuation is not None:
+            from execution_lease import verify_continuation
+            continuation_verified=verify_continuation(ws,self.run,self.state,continuation)
         original=(self.run/'review_en.tex').read_text(encoding='utf-8')
         if digest(original)!=mapping['source_master_sha256'] or digest(original)!=self.state['master_source_sha256']:
             raise ValueError('Strict original source binding changed')
@@ -68,9 +89,9 @@ class StrictResume:
         self.units={u['id']:u for u in units(original)}
         if set(self.units)!=set(mapping['units']) or set(self.units)!=set(self.state['tasks']):raise ValueError('Strict task inventory changed')
         deadline=min(float(self.state['deadline']),float(run_once['deadline_epoch']),float(mapping['original_job_deadline_epoch']))
-        if time.time()>=deadline:raise TimeoutError('Original overall deadline exhausted')
+        if time.time()>=deadline and continuation_verified is None:raise TimeoutError('Original overall deadline exhausted')
         if not self.state.get('work_deadline') or self.state['work_deadline']>deadline:raise ValueError('Invalid saved writing deadline')
-        self.state['deadline']=deadline
+        if continuation_verified is None:self.state['deadline']=deadline
         # Verify immutable old evidence and returned response files, never live append targets.
         for relative,expected in mapping['file_hashes'].items():
             if relative.replace('\\','/').startswith('frozen_failure_checkpoint/'):
@@ -107,6 +128,7 @@ class StrictResume:
             self._carry_negative_reviews(mapping)
         self.pending={}
         for key,item in policy.get('pending_reviews',{}).items():
+            if continuation_verified and key in continuation_verified['manifest'].get('selected_repairs',{}):continue
             if key not in self.units:raise ValueError('Unknown pending review unit')
             candidate_path=checked(self.base,item['candidate']);receipt_path=checked(self.base,item['receipt'])
             receipt=read(receipt_path);receipt_sha256=sha(receipt_path)
@@ -140,6 +162,14 @@ class StrictResume:
             record.update(status='review_pending',candidate_sha256=digest(candidate),strict_pending_receipt_sha256=receipt_sha256)
             atomic_json(record_path,record)
             self.pending[key]=candidate
+        if continuation_verified is not None:
+            from execution_lease import apply_continuation
+            apply_continuation(self.run,self.state,continuation_verified)
+            if continuation_verified['manifest'].get('selected_repairs'):
+                from repair_resume import stage_selected_repair
+                for key,binding in continuation_verified['manifest']['selected_repairs'].items():
+                    selected=stage_selected_repair(self.run,self.state,key,binding)
+                    if selected.get('candidate_text'):self.pending[key]=selected['candidate_text']
         from reviewforge import atomic_json
         atomic_json(self.path,self.state)
     def _carry_negative_reviews(self,mapping):

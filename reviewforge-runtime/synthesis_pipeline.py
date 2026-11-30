@@ -498,6 +498,11 @@ def revise_unit(workspace,unit_id,chat,max_rounds=3,require_calibration=True):
             # Old drafts are writer repair context, not alternative review targets.
             review_payload={k:v for k,v in payload.items() if k not in ('body','previous_candidate')}
             review_payload.update(candidate=candidate,review_target='Assess only candidate. Other supplied records are evidence and prior review findings, not draft text.')
+            from repair_resume import review_context_for_unit
+            selected_context=review_context_for_unit(ws,unit_id,candidate,contract_digest(plan,matrix,evidence,unit_id))
+            if selected_context is not None:
+                review_payload['selected_source_corrections']=selected_context
+                review_payload['selected_review_evidence_sha256']=digest(json.dumps(selected_context,ensure_ascii=False,sort_keys=True,separators=(',',':')))
             review_payload['review_passage_options']=[{k:v for k,v in option.items() if k!='passage'} for option in review_passage_options(candidate)]
             if len(json.dumps(review_payload))>180000:raise ValueError('Review exceeds context budget; candidate saved for resume; curate related passages explicitly.')
             verdict=extract_json(chat(reviewer_system,review_payload,'reviewer'))

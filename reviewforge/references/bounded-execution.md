@@ -209,3 +209,47 @@ processing, approved-content replay, cumulative budget exhaustion and stale
 outputs. Fixtures test control flow, not an untested manuscript's scientific
 quality. Report actual incremental usage, cache inheritance and newly reviewed
 work separately.
+
+### Explicit continuation after an expired execution window
+
+Strict resume alone keeps the original deadline. A later explicit user instruction
+may authorize a separate finite execution lease through `run_review(...,
+strict_resume=policy_path, continuation=authorization_path)`. Its hash-bound
+authorization records the audited parent state, original policy, immutable journal
+prefix, preserved accepted records and separate start/work/end clocks (at most
+four hours). The original window result and original clocks remain unchanged.
+No lease creates writer/reviewer capacity, removes a reservation, decreases visits
+or resets cumulative counters. Report the original failed window and continuation
+measurement separately.
+
+Historical non-dispatch observations require a complete, exact journal interval
+with matching logical identities and no transport START event. Keep the raw
+reservation and unknown-charge entries. A dispatched timeout remains spent.
+Same-visit admission is one-time and bound to its unfinished stage; it cannot
+reopen a completed or scientifically rejected candidate unchanged. A selected
+source correction archives its rejected base, verifies exact primary quotations
+and changes only the authorized paragraphs, then uses retained independent review
+capacity without another model writer call. Local staging never grants approval.
+
+Optional figure adaptation binds every replacement/retired float and copied asset
+to the unchanged source. It preserves nonfigure prose, math, reference coverage
+and existing unit receipts, and includes source/caption/claim checks in the first
+existing manuscript coherence batch. Its paired English/Chinese caption/assets
+require the same actual bound review plus separate rendered visual verification.
+No additional review loop or automatic scientific acceptance is implied.
+
+Delivery-wrapped translation uses the existing bilingual output policy (4000
+writer / 1200 reviewer tokens, reasoning disabled). Scientific manuscript reviews
+retain their independent policy and gates.
+
+For a changed translation source, explicit `recovery.source_transition` must
+prove the previous source units and context against the stored workflow binding
+(or use its recorded source manifest). Archive the old workflow, requests,
+responses and approvals before installing the revised binding. Exact ordered
+source anchors establish predecessors; altered/split/merged regions inherit all
+plausible predecessor expenditure. Deduplicate only proven identical request
+bindings, retain anonymous legacy counts conservatively, and charge RESERVED
+requests even when no HTTP response exists. Keep the original start time and
+all request evidence. Reuse approval only through the existing independent
+source/context/candidate receipt verifier. A source revision is not a new
+translation allowance.
