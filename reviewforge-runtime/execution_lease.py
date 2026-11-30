@@ -78,7 +78,16 @@ def verify_continuation(workspace,run,state,auth_path):
         record=Path(run)/'synthesis_candidates/accepted'/(key+'.json');text=record.with_suffix('.tex')
         if (file_sha(record)!=binding['review_json_sha256'] or file_sha(text)!=binding['tex_sha256']
             or read(record).get('status')!='model_review_passed' or state['tasks'][key].get('status')!='completed'):
-            raise ValueError('A previously accepted unit changed during continuation admission')
+            # A real later global verdict may revoke an originally admitted
+            # unit. Resume only with the native exact revocation/delta proof;
+            # this admits work and never changes a scientific approval.
+            proved=False
+            if existing and state.get('active_execution_lease',{}).get('manifest_sha256')==auth_sha:
+                try:
+                    from scoped_coherence_delta import validate_delta_admission
+                    proved=validate_delta_admission(Path(run),key,binding) is True
+                except (ImportError,AttributeError,ValueError,OSError,KeyError,TypeError):pass
+            if not proved:raise ValueError('A previously accepted unit changed during continuation admission')
         accepted[key]=binding
     observations=[]
     for proof in audit['dispatch_interval_observations']:

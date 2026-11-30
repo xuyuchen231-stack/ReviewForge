@@ -88,4 +88,47 @@ class ExecutionLeaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ws,run,state,key,policy,auth_path,audit,auth=self.fixture(Path(tmp));auth['deadline_epoch']=auth['started_epoch']+14401;write(auth_path,auth)
             with self.assertRaisesRegex(ValueError,'four hours'):verify_continuation(ws,run,state,auth_path)
+    def test_existing_lease_can_admit_proven_revocation_without_approving_it(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            ws,run,state,pending,policy,auth_path,audit,auth=self.fixture(Path(tmp))
+            current=StrictResume(ws,policy,continuation=auth_path).state
+            budget_before=copy.deepcopy(current['strict_resume_budget'])
+            key=next(iter(audit['preserve_accepted_units']))
+            record=run/'synthesis_candidates/accepted'/(key+'.json')
+            data=json.loads(record.read_text());data['status']='needs_revision';write(record,data)
+            current['tasks'][key]['status']='retry';write(run/'autonomous_state.json',current)
+            checker=SimpleNamespace(validate_delta_admission=lambda actual_run,actual_key,binding: actual_run==run and actual_key==key and binding==audit['preserve_accepted_units'][key])
+            with patch.dict('sys.modules',{'scoped_coherence_delta':checker}):
+                try:verified=verify_continuation(ws,run,current,auth_path)
+                except ValueError:self.fail('Proven native revocation is still denied')
+            self.assertIn(key,verified['accepted'])
+            self.assertEqual(current['tasks'][key]['status'],'retry')
+            self.assertEqual(json.loads(record.read_text())['status'],'needs_revision')
+            self.assertEqual(current['strict_resume_budget'],budget_before)
+
+    def test_unproven_revocation_cannot_use_continuation_admission(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            ws,run,state,pending,policy,auth_path,audit,auth=self.fixture(Path(tmp))
+            current=StrictResume(ws,policy,continuation=auth_path).state
+            budget_before=copy.deepcopy(current['strict_resume_budget'])
+            key=next(iter(audit['preserve_accepted_units']))
+            record=run/'synthesis_candidates/accepted'/(key+'.json');write(record,{'status':'needs_revision'})
+            current['tasks'][key]['status']='retry';write(run/'autonomous_state.json',current)
+            with patch.dict('sys.modules',{'scoped_coherence_delta':SimpleNamespace(validate_delta_admission=lambda *args:False)}):
+                with self.assertRaisesRegex(ValueError,'previously accepted'):verify_continuation(ws,run,current,auth_path)
+
+    def test_initial_admission_cannot_delegate_an_edited_preserved_record(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp:
+            ws,run,state,pending,policy,auth_path,audit,auth=self.fixture(Path(tmp))
+            key=next(iter(audit['preserve_accepted_units']))
+            record=run/'synthesis_candidates/accepted'/(key+'.json');write(record,{'status':'needs_revision'})
+            with patch.dict('sys.modules',{'scoped_coherence_delta':SimpleNamespace(validate_delta_admission=lambda *args:True)}):
+                with self.assertRaisesRegex(ValueError,'previously accepted'):verify_continuation(ws,run,state,auth_path)
+
 if __name__=='__main__':unittest.main()

@@ -544,7 +544,11 @@ def current_accepted_candidate(run,unit,original):
         if not isinstance(record,dict) or not isinstance(plan,dict):return None
         argument=next(u for u in plan['units'] if u['id']==unit['id'])
         expected=contract_digest(plan,matrix_for_unit(run,unit['id']),unit_evidence(run,unit,argument),unit['id'])
-        if record.get('status')!='model_review_passed' or record.get('open_major_issues') or record.get('contract_sha256')!=expected or record.get('source_sha256')!=digest(original) or record.get('unit_source_sha256')!=unit['source_sha256'] or record.get('candidate_sha256')!=digest(body) or not gate_block(unit['body'],body,known_reference_targets=unique_label_targets(original))[0]:return None
+        contract_matches=record.get('contract_sha256')==expected
+        if not contract_matches and is_abstract_heading(unit['heading']):
+            from coherence_delta_context import validate_abstract_context
+            contract_matches=validate_abstract_context(run,unit,original,record,body,expected)
+        if record.get('status')!='model_review_passed' or record.get('open_major_issues') or not contract_matches or record.get('source_sha256')!=digest(original) or record.get('unit_source_sha256')!=unit['source_sha256'] or record.get('candidate_sha256')!=digest(body) or not gate_block(unit['body'],body,known_reference_targets=unique_label_targets(original))[0]:return None
         return body
     except (OSError,ValueError,TypeError,KeyError,AttributeError,StopIteration):return None
 
@@ -799,6 +803,13 @@ to agree with an unsupported original assertion. Do not reward length or manufac
     state.pop('coherence_error',None);summary['status']='complete';atomic_json(target,summary)
     return requeued
 
+def completed_contract_current(run,unit,source,expected_contract):
+    reviewed=Path(run)/'synthesis_candidates/accepted'/(unit['id']+'.json')
+    if reviewed.exists() and read(reviewed).get('contract_sha256')==expected_contract:return True
+    # Only a real source-bound acceptance/context receipt may supersede the
+    # stored contract; otherwise the completed task returns to its normal gate.
+    return current_accepted_candidate(run,unit,source) is not None
+
 def run_review(workspace,hours=9,reserve_minutes=40,max_visits=2,new_run=False,translate=True,api_factory=CompatibleAPI,strict_resume=None,continuation=None,coherence_resume=None):
     ws=Path(workspace).resolve()
     if continuation is not None and strict_resume is None:raise ValueError('Continuation requires an existing strict run policy')
@@ -853,7 +864,7 @@ def run_review(workspace,hours=9,reserve_minutes=40,max_visits=2,new_run=False,t
                     plan=read(run/'synthesis_plan.json');matrix=matrix_for_unit(run,completed_id)
                     argument=next(u for u in plan['units'] if u['id']==completed_id)
                     current=contract_digest(plan,matrix,unit_evidence(run,allunits[completed_id],argument),completed_id)
-                    if not reviewed.exists() or read(reviewed).get('contract_sha256')!=current:
+                    if not completed_contract_current(run,allunits[completed_id],(run/'review_en.tex').read_text(encoding='utf-8'),current):
                         completed_task.update(status='retry',last_result='contract_changed')
                 review_only_key=recovery.pending_key() if recovery is not None else None
                 resumed_stage_key=resumable_key(state)

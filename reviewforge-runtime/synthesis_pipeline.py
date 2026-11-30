@@ -117,6 +117,9 @@ def role_prompts(heading):
 def _local_acceptance_record_sha256(path,candidate):
     """Hash the immutable local receipt beneath append-only global review metadata."""
     raw=Path(path).read_bytes();record=json.loads(raw.decode('utf-8'))
+    if record.get('scoped_coherence_delta') is not None:
+        from scoped_coherence_delta import delta_acceptance_receipt_sha
+        return delta_acceptance_receipt_sha(Path(path).resolve().parents[2],record,candidate)
     history=record.get('history',[])
     if not any(h.get('stage') in ('coherence','coherence_resolution') for h in history) and 'coherence_resolution' not in record:
         return hashlib.sha256(raw).hexdigest()
