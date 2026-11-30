@@ -46,10 +46,12 @@ class AutonomousTests(unittest.TestCase):
    api=API();state={'deadline':time.time()+1200,'phase':'argument_planning'}
    checkpoint_call(api,state,Path(t)/'state.json','s',{'body':'x'*40000},'writer')
    self.assertEqual(state['request_budget_seconds'],180);self.assertEqual(api.thinking_mode,'disabled')
- def test_scheduler_prefers_prepared_then_lower_cost_and_defers_service_failures(self):
+ def test_scheduler_prefers_valid_preparation_then_defers_failures_within_that_group(self):
   state={'tasks':{'big':{'status':'pending','visits':0,'priority':16},'small':{'status':'pending','visits':0,'priority':2},'ready':{'status':'retry','visits':0,'priority':19,'preparation_ready':True}}}
   self.assertEqual(choose_task(state,3),'ready');state['tasks']['ready']['service_failures']=1
-  self.assertEqual(choose_task(state,3),'small')
+  self.assertEqual(choose_task(state,3),'ready')
+  state['tasks']['healthy_ready']={'status':'retry','visits':0,'priority':20,'preparation_ready':True,'service_failures':0}
+  self.assertEqual(choose_task(state,3),'healthy_ready')
  def test_coherence_route_is_reset_before_local_scientific_review(self):
   class API:
    model='writer';reviewer_model='critic';max_tokens=1000

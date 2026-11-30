@@ -201,9 +201,9 @@ def choose_task(state,max_visits):
     if body:candidates=body
     elif any(row.get('rhetorical_role')!='abstract' and row.get('status')!='completed' for row in state['tasks'].values()):
         return None # Do not spend an abstract pass summarizing incomplete/rejected body work.
-    # Cover eligible units, reusing prepared evidence; a service failure must not
-    # immediately select the same expensive unit again after refunding its visit.
-    return min(candidates,key=lambda pair:(pair[1].get('service_failures',0),not pair[1].get('preparation_ready',False),pair[1].get('visits',0),pair[1].get('priority',0),pair[0]))[0] if candidates else None
+    # Validated preparation avoids another planning/extraction chain. Among equally
+    # prepared work, retain service-failure deferral; selection never refunds work.
+    return min(candidates,key=lambda pair:(not pair[1].get('preparation_ready',False),pair[1].get('service_failures',0),pair[1].get('visits',0),pair[1].get('priority',0),pair[0]))[0] if candidates else None
 
 def source_packet(workspace,run,entry,query,max_chars=8500,complete=False):
     ws=Path(workspace).resolve();run=Path(run);key=entry['citekey'];text='';access='anchor_only'
