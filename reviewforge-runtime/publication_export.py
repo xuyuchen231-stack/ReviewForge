@@ -72,7 +72,7 @@ def portable_text_symbols(tex):
     return tex
 
 def prepare_two_column_export(tex,force=False):
-    """Keep figures within columns; reserve full width for explicitly wide tables."""
+    """Default to column figures; preserve an explicitly authored full-width plate."""
     # Observed double-escaped prose newline; never decode arbitrary LaTeX escapes
     # (notably \nu, \neq, \nabla) as text newlines.
     tex=tex.replace(r'\nsimilarly', '\n'+'similarly')
@@ -83,9 +83,14 @@ def prepare_two_column_export(tex,force=False):
     # The portable Latin Modern text face lacks Greek prose glyphs. Math fonts
     # supply these symbols without changing the symbol or requiring a private font.
     tex=portable_text_symbols(tex)
-    # Figures belong to one column by default. Wide tables remain an explicit
-    # layout exception; figures never expand merely because the paper is two-column.
-    tex=tex.replace(r'\begin{figure*}',r'\begin{figure}').replace(r'\end{figure*}',r'\end{figure}')
+    # Keep the established compact default. A multi-panel plate designed at full
+    # text width must opt in with both figure* and this exact local comment; never
+    # silently halve its physical type size or promote ordinary column figures.
+    for m in reversed(list(re.finditer(r'\\begin\{figure\*\}(?:\[[^]]*\])?[\s\S]*?\\end\{figure\*\}',active_text(tex)))):
+        body=tex[m.start():m.end()]
+        if re.search(r'(?m)^\s*% RF_FULL_WIDTH_FIGURE\s*$',body):continue
+        body=body.replace(r'\begin{figure*}',r'\begin{figure}',1).replace(r'\end{figure*}',r'\end{figure}',1)
+        tex=tex[:m.start()]+body+tex[m.end():]
     for m in reversed(list(re.finditer(r'\\begin\{(figure|table)\}(?:\[[^]]*\])?[\s\S]*?\\end\{\1\}',active_text(tex)))):
         body=tex[m.start():m.end()];kind=m.group(1)
         if kind=='figure':

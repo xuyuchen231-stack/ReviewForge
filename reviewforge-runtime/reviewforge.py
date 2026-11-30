@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import deque
 import datetime as dt
 import hashlib
+import math
 import http.client
 import json
 import os
@@ -132,6 +133,16 @@ def read_response_body(response,deadline,timeout):
         chunks.append(chunk)
     return b''.join(chunks)
 
+def authorization_key_error(key):
+    """Reject a malformed credential locally without changing or exposing it."""
+    if not isinstance(key,str) or not key:return 'empty_key'
+    if any(ord(char)<=32 or 127<=ord(char)<=159 for char in key):
+        return 'control_or_whitespace'
+    try:key.encode('latin-1')
+    except UnicodeEncodeError:return 'header_encoding'
+    return None
+
+
 class CompatibleAPI:
     def __init__(self,config=None):
         env=os.environ if config is None else config
@@ -169,6 +180,8 @@ class CompatibleAPI:
             raise ValueError('Configure RF_API_KEY, HTTPS RF_BASE_URL, RF_MODEL in .env')
         from account_cycles import WeeklyAccounts,is_tokenharbor_free
         self.weekly_accounts=WeeklyAccounts() if any(is_tokenharbor_free(self.base,model) for model in (self.model,self.reviewer_model,self.fallback_model)) else None
+        from account_allowance import AllowanceMetadata
+        self.allowance_metadata=AllowanceMetadata()
         self.max_tokens = int(os.environ.get('RF_MAX_OUTPUT_TOKENS','2500'))
         self.provider_name=env.get('name','primary');self.providers=[];self.preferred_provider=None
         if config is None:
@@ -179,15 +192,26 @@ class CompatibleAPI:
                 self.providers=[CompatibleAPI(profile) for profile in profiles['providers'] if profile.get('enabled',True)]
                 self.preferred_provider=profiles.get('preferred_provider')
 
+    def refresh_allowance_metadata(self,deadline=None,only_indices=None,stale_only=False):
+        """Explicit free read-only lookup; never a constructor or model probe."""
+        if self.weekly_accounts is None:raise ValueError('Allowance lookup requires configured TokenHarbor free routes')
+        return self.allowance_metadata.refresh(self,open_chat_response,read_response_body,
+                                              authorization_key_error,deadline,only_indices,stale_only)
+
     def prime_free_accounts(self,deadline=None,only_indices=None):
         """Activate only unobserved free accounts; never call a paid route."""
         if self.weekly_accounts is None:return []
-        from account_cycles import is_tokenharbor_free,is_weekly_quota
+        from account_cycles import is_tokenharbor_free
+        from account_allowance import explicit_free_exhaustion
         model=os.environ.get('RF_TOKENHARBOR_ACTIVATION_MODEL','deepseek-v4.1-flash:free')
         if not is_tokenharbor_free(self.base,model):raise ValueError('Account activation requires a TokenHarbor :free model')
         until=min(deadline if deadline is not None else float('inf'),time.time()+60);result=[]
         for index,key in enumerate(self.keys):
             if only_indices is not None and index not in only_indices:continue
+            local_error=authorization_key_error(key)
+            if local_error:
+                result.append({'slot':index+1,'status':'invalid_authorization_header','reason':local_error})
+                continue
             row=self.weekly_accounts.entry(self.base,key)
             if row.get('first_success_observed_at') is not None:continue
             if self.key_cooldowns.get(index,0)>time.time() or self.weekly_accounts.blocked(self.base,key):
@@ -203,7 +227,7 @@ class CompatibleAPI:
             except urllib.error.HTTPError as exc:
                 try:detail=json.loads(exc.read(4096))
                 except (ValueError,OSError):detail={}
-                if is_weekly_quota(exc.code,detail):self.weekly_accounts.exhausted(self.base,key,started,provider_data=detail)
+                if explicit_free_exhaustion(exc.code,detail):self.weekly_accounts.exhausted(self.base,key,started,provider_data=detail)
                 result.append({'slot':index+1,'status':'HTTP '+str(exc.code)})
             except (OSError,ValueError,TimeoutError):result.append({'slot':index+1,'status':'not_confirmed; retry_on_next_start'})
         return result
@@ -228,6 +252,11 @@ class CompatibleAPI:
                         if hasattr(self,attr):setattr(client,attr,getattr(self,attr))
                 try:result=client._chat(system,user,role)
                 except (RuntimeError,TimeoutError) as exc:
+                    from account_cycles import is_tokenharbor_free
+                    if is_tokenharbor_free(client.base,client.model) and (
+                        str(exc).startswith('Provider rate limit (429)') or
+                        str(exc).startswith('TokenHarbor key spending cap')):
+                        raise
                     failures.append(client.provider_name+': '+str(exc))
                     if index+1<len(clients):print('API provider unavailable; trying configured backup '+clients[index+1].provider_name+'.',flush=True)
                     continue
@@ -291,6 +320,17 @@ class CompatibleAPI:
                 if self.key_cooldowns.get(key_index, 0) > time.time():
                     continue
                 key = self.keys[key_index]
+                local_error=authorization_key_error(key)
+                if local_error:
+                    failures.append('Invalid local Authorization header (key slot '+str(key_index+1)+'; '+local_error+')')
+                    print('API account slot '+str(key_index+1)+' skipped before HTTP: invalid Authorization header ('+local_error+').',flush=True)
+                    continue
+                if weekly is not None and is_tokenharbor_free(self.base,model):
+                    metadata_block=self.allowance_metadata.skip_reason(self.base,key)
+                    if metadata_block:
+                        failures.append(metadata_block+' (key slot '+str(key_index+1)+')')
+                        print('TokenHarbor account slot '+str(key_index+1)+' skipped before HTTP: '+metadata_block+'.',flush=True)
+                        continue
                 if weekly is not None and is_tokenharbor_free(self.base,model) and weekly.blocked(self.base,key):continue
                 endpoint='https://api.free.ai/v1/chat/' if freeai else self.base+'/chat/completions'
                 req = urllib.request.Request(endpoint, data=body, headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'}, method='POST')
@@ -359,24 +399,37 @@ class CompatibleAPI:
                                             ('payment_or_quota',('quota','allowance','billing','payment','balance','credits')),
                                             ('model_unavailable',('model not found','unsupported model','model unavailable'))):
                             if any(word in message for word in words):category=label;break
-                        code=detail.get('code')
-                        safe_code=code if isinstance(code,str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,80}',code) and code not in self.keys else None
-                        self.last_refusal={'http_status':exc.code,'category':category,'code':safe_code}
+                        from account_allowance import safe_error_code,retry_after_metadata,persist_refusal,explicit_free_exhaustion
+                        safe_code=safe_error_code(detail.get('code'))
+                        refusal={'http_status':exc.code,'category':category,'code':safe_code,
+                                 'observed_at_epoch':time.time(),'requested_model':model,
+                                 **retry_after_metadata(exc.headers.get('Retry-After',''))}
+                        self.last_refusal=refusal
+                        persist_refusal(self.health_path,self.base,key,refusal)
                         if safe_code=='free_models_disabled':
                             self.key_cooldowns[key_index]=time.time()+300
                             self.key_statuses[key_index]='free_access_disabled'
                             try:health=json.loads(self.health_path.read_text(encoding='utf-8'))
                             except FileNotFoundError:health={}
                             slot=hashlib.sha256((self.base+'\0'+key).encode()).hexdigest()
-                            health[slot]={'status':'free_access_disabled','retry_after_epoch':self.key_cooldowns[key_index]}
+                            health[slot]={**health.get(slot,{}),'status':'free_access_disabled',
+                                          'retry_after_epoch':max(health.get(slot,{}).get('retry_after_epoch',0),self.key_cooldowns[key_index])}
                             atomic_json(self.health_path,health)
                             failures.append('free_models_disabled (key slot '+str(key_index+1)+')')
                             print('TokenHarbor account slot '+str(key_index+1)+' has not enabled free-model access; trying another configured account without changing consent settings.',flush=True)
                             continue
-                        if is_weekly_quota(exc.code,quota_detail):
+                        if explicit_free_exhaustion(exc.code,quota_detail):
                             self.key_cooldowns[key_index]=weekly.exhausted(self.base,key,provider_data=quota_detail);self.key_statuses[key_index]='weekly_free_quota_exhausted'
+                            persist_refusal(self.health_path,self.base,key,{**refusal,'status':'weekly_free_quota_exhausted'},self.key_cooldowns[key_index])
                             print('TokenHarbor account slot '+str(key_index+1)+' free weekly allowance exhausted; trying the next configured account.',flush=True)
                             failures.append('Weekly free allowance exhausted (key slot '+str(key_index+1)+')');continue
+                        if exc.code==429:
+                            status='key_spend_cap' if safe_code=='spend_limit_exceeded' else 'temporary_rate_limit'
+                            saved=persist_refusal(self.health_path,self.base,key,{**refusal,'status':status},refusal['provider_retry_not_before_epoch'])
+                            self.key_cooldowns[key_index]=saved['retry_after_epoch'];self.key_statuses[key_index]=status
+                            delay=max(1,math.ceil(saved['retry_after_epoch']-time.time()))
+                            if status=='key_spend_cap':raise RuntimeError('TokenHarbor key spending cap reached; respect Retry-After: '+str(delay)) from None
+                            raise RuntimeError('Provider rate limit (429); respect Retry-After: '+str(delay)) from None
                     if exc.code == 429:
                         retry = exc.headers.get('Retry-After', '')
                         if allow_rate_failover and len(self.keys) > 1:
