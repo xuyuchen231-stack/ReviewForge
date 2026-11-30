@@ -1,0 +1,122 @@
+"""Local proof checks for a single source-bound, deferred HTTP 429 continuation."""
+import copy,hashlib,json,math,time
+from pathlib import Path
+from execution_lease import canonical_sha,file_sha,read,_path,effective_deadline
+from request_accounting import known_refusal
+
+def _require(condition,message):
+    if not condition:raise ValueError(message)
+
+def _finite(value):return type(value) in (int,float) and math.isfinite(value)
+
+def validate_deferred_retry(state,state_path,request_binding,retry_state,request_deadline_epoch):
+    """Read-only validation; the caller supplies the trusted receipt hash."""
+    try:return _validate(state,state_path,request_binding,retry_state,request_deadline_epoch)
+    except (KeyError,TypeError,IndexError,AttributeError,OSError,UnicodeError) as exc:
+        raise ValueError('Invalid deferred provider recovery evidence') from None
+
+def _validate(state,state_path,request_binding,retry_state,request_deadline_epoch):
+    state_file=Path(state_path).resolve()
+    _require(state_file.parent.parent.name=='autonomous_runs','Recovery requires the original run layout')
+    root=state_file.parents[3]
+    _path(root,state_file)
+    grant=retry_state['deferred_retry']
+    receipt_file=_path(root,grant['receipt_path'])
+    _require(file_sha(receipt_file)==grant['grant_binding'],'Recovery receipt hash changed')
+    receipt=read(receipt_file)
+    _require(receipt.get('version')==1 and receipt.get('kind')=='DEFERRED_SERVER_429_CONTINUATION','Invalid recovery receipt kind')
+    _require(receipt['request_binding']==request_binding,'Recovery request binding changed')
+    _require(receipt['master_source_sha256']==state['master_source_sha256'],'Recovery master source changed')
+    lease=state['active_execution_lease']
+    _require(lease['manifest_sha256']==receipt['authorization_sha256'],'Recovery authorization changed')
+    auth_files=[p for p in root.glob('*authorization*.json') if p.is_file() and file_sha(p)==receipt['authorization_sha256']]
+    _require(bool(auth_files),'Original recovery authorization missing')
+    auth=read(auth_files[0])
+    _require(auth.get('version')==1 and auth.get('authorization')=='explicit_user_continuation','Explicit continuation authorization required')
+    _require(receipt['execution_deadline_epoch']==lease['deadline_epoch']==auth['deadline_epoch'],'Recovery execution deadline changed')
+    _require(receipt['request_deadline_epoch']==lease['work_deadline_epoch']==auth['work_deadline_epoch']==effective_deadline(state,work=True),'Recovery request deadline changed')
+    _require(all(_finite(v) for v in (auth['started_epoch'],receipt['request_deadline_epoch'],receipt['execution_deadline_epoch'],request_deadline_epoch))
+             and auth['started_epoch']<request_deadline_epoch<=receipt['request_deadline_epoch']<=receipt['execution_deadline_epoch'],'Invalid original recovery execution window')
+    _require(canonical_sha(state['strict_resume_budget'])==receipt['strict_budget_sha256']==auth['strict_budget_sha256'],'Recovery strict budget changed')
+    _require(state['coherence_rounds']==receipt['coherence_round']==state['coherence_revalidation']['round']
+             and state['coherence_revalidation']['binding_sha256']==receipt['coherence_revalidation_binding_sha256'],'Recovery coherence marker changed')
+    _require(type(retry_state['rate_limit_dispatches']) is int and retry_state['rate_limit_dispatches']>=3,'Recovery cumulative refusal count decreased')
+    _require(receipt['baseline_rate_dispatches']==3 and receipt['max_additional_dispatches']==1,'Recovery cannot increase retry allowance')
+    for field in ('not_before_epoch','baseline_rate_dispatches','max_additional_dispatches'):
+        _require(type(grant[field]) is type(receipt[field]) and grant[field]==receipt[field],'Recovery grant differs from bound receipt')
+    _require(type(grant['used']) is bool,'Invalid recovery consumption marker')
+    _require(_finite(receipt['not_before_epoch']) and receipt['not_before_epoch']<receipt['request_deadline_epoch'],'Invalid recovery admission time')
+    headers=receipt['header_evidence']
+    _require(isinstance(headers,list) and bool(headers),'Recovery server headers missing')
+    for row in headers:
+        _require(row.get('status')=='temporary_rate_limit' and row.get('http_status')==429 and row.get('code')=='rate_limit_exceeded','Recovery requires explicit ordinary HTTP 429 evidence')
+        _require(type(row['account_slot']) is int and row['account_slot']>0
+                 and _finite(row['observed_at_epoch']) and _finite(row['provider_retry_not_before_epoch'])
+                 and type(row['retry_after_seconds']) is int and row['retry_after_seconds']>=1,'Invalid recovery header values')
+        from account_allowance import retry_after_metadata
+        parsed=retry_after_metadata(row['retry_after'],at=row['observed_at_epoch'])
+        _require(parsed['retry_basis']==row['retry_basis'] and row['retry_basis'].startswith('provider_retry_after_')
+                 and parsed['retry_after_seconds']==row['retry_after_seconds']
+                 and abs(parsed['provider_retry_not_before_epoch']-row['provider_retry_not_before_epoch'])<.01,'Recovery server retry evidence changed')
+    _require(receipt['not_before_epoch']>=max(row['provider_retry_not_before_epoch'] for row in headers)+3,'Recovery cannot precede provider Retry-After')
+    proof=receipt['journal'];journal=_path(root,proof['path']);raw=journal.read_bytes();size=proof['prefix_bytes']
+    _require(type(size) is int and 0<size<=len(raw) and raw[size-1:size]==b'\n','Recovery journal prefix is incomplete')
+    prefix=raw[:size]
+    _require(hashlib.sha256(prefix).hexdigest()==proof['prefix_sha256'],'Recovery journal prefix changed')
+    rows=[json.loads(line) for line in prefix.splitlines() if line.strip()]
+    matching=[row for row in rows if row.get('binding')==request_binding]
+    transports=[row for row in matching if row.get('scope')=='transport']
+    ids=proof['refusal_ids']
+    _require(isinstance(ids,list) and len(ids)==len(set(ids))==3,'Recovery requires exactly three refusal IDs')
+    _require(len(transports)==6 and {row['request_id'] for row in transports}==set(ids),'Recovery transport refusal set changed')
+    for request_id in {row['request_id'] for row in matching}:
+        group=[row for row in matching if row['request_id']==request_id]
+        _require(len(group)==2 and group[0].get('status')=='STARTED' and group[1].get('status') not in ('STARTED','RETURNED'),'Recovery baseline request is open, duplicated or returned')
+    for request_id in ids:
+        group=[row for row in transports if row['request_id']==request_id];a,b=group
+        _require(a.get('status')=='STARTED' and b.get('status')=='REFUSED' and b.get('error_type')=='HTTP 429'
+                 and b.get('charge_unknown') is False and not b.get('usage')
+                 and a.get('role')==b.get('role') and a.get('started_epoch')==b.get('started_epoch'),'Recovery refusal is not a closed known HTTP 429')
+    physical=receipt['physical_budget'];physical_file=_path(root,physical['path'])
+    _require(physical_file==journal.parent/'transport_attempts'/(request_binding+'.json'),'Recovery physical ledger binding changed')
+    _require(physical['baseline_total']==3 and physical['baseline_chargeable']==0 and physical['max_total']==24,'Recovery physical allowance changed')
+    current=read(physical_file)
+    _require(type(current['total']) is int and type(current['chargeable_or_unknown']) is int
+             and 3<=current['total']<=24 and 0<=current['chargeable_or_unknown']<=current['total'],'Recovery physical counter decreased or exceeded original cap')
+    if not grant['used']:
+        _require(retry_state['rate_limit_dispatches']==3 and current['total']==3 and current['chargeable_or_unknown']==0
+                 and file_sha(physical_file)==physical['sha256'],'Unused recovery physical baseline changed')
+    else:
+        _require(_finite(grant['used_at_epoch']) and grant['used_at_epoch']>=receipt['not_before_epoch'],'Recovery was consumed before server admission')
+        all_rows=[json.loads(line) for line in raw.splitlines() if line.strip()]
+        original=[row for row in all_rows if row.get('binding')==request_binding and row.get('scope')=='transport']
+        starts=[row for row in original if row.get('status')=='STARTED']
+        finishes=[row for row in original if row.get('status')!='STARTED']
+        _require(len(starts)==len({row['request_id'] for row in starts})==current['total']
+                 and len(finishes)==len({row['request_id'] for row in finishes})
+                 and {row['request_id'] for row in finishes}<={row['request_id'] for row in starts},'Recovery durable physical history changed')
+        _require(current['chargeable_or_unknown']==current['total']-sum(known_refusal(row) for row in finishes),'Recovery chargeable counter changed')
+        if retry_state.get('success_at_count')==3:
+            suffix=[json.loads(line) for line in raw[size:].splitlines() if line.strip()]
+            _require(any(row.get('binding')==request_binding and row.get('scope')=='transport' and row.get('status')=='RETURNED'
+                         and row.get('started_epoch',0)>=grant['used_at_epoch'] for row in suffix),'Recovery success has no durable returned transport')
+    return receipt
+
+def grant_deferred_retry(state,state_path,receipt_path,receipt_sha,request_deadline_epoch):
+    """Operator-invoked admission; add one due grant without resetting any budget."""
+    receipt=read(receipt_path);binding=receipt['request_binding']
+    current=state.get('provider_wait_attempts',{}).get(binding,{})
+    existing=current.get('deferred_retry')
+    if existing is not None:
+        _require(existing.get('receipt_path')==str(Path(receipt_path).resolve()) and existing.get('grant_binding')==receipt_sha,'Cannot replace an existing recovery grant')
+        validate_deferred_retry(state,state_path,binding,current,request_deadline_epoch)
+        return existing
+    proposed=copy.deepcopy(current)
+    proposed['deferred_retry']={'receipt_path':str(Path(receipt_path).resolve()),'grant_binding':receipt_sha,
+        **{field:receipt[field] for field in ('not_before_epoch','baseline_rate_dispatches','max_additional_dispatches')},'used':False}
+    validate_deferred_retry(state,state_path,binding,proposed,request_deadline_epoch)
+    _require(receipt['not_before_epoch']<=time.time()<request_deadline_epoch-2,'Deferred recovery is not due within the original deadline')
+    from reviewforge import atomic_json
+    state['provider_wait_attempts'][binding]['deferred_retry']=proposed['deferred_retry']
+    atomic_json(state_path,state)
+    return proposed['deferred_retry']

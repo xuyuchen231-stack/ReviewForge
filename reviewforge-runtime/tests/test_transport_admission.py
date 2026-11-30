@@ -55,6 +55,22 @@ class AdmissionTests(unittest.TestCase):
             with self.assertRaises(RuntimeError) as caught:api.chat('fixture','fixture')
         self.assertNotIsInstance(caught.exception,ProviderCooldown)
         self.assertIn('earlier provider',str(caught.exception))
+    def test_rate_retry_ready_uses_only_local_allowed_free_account(self):
+        api=self.api();until=time.time()+2700
+        api.key_cooldowns={0:until};api.key_statuses={0:'temporary_rate_limit'}
+        before=dict(api.key_cooldowns)
+        with patch.object(reviewforge,'open_chat_response',side_effect=AssertionError('No HTTP')) as opened:
+            self.assertTrue(api.allowed_rate_retry_ready())
+        self.assertFalse(opened.called);self.assertEqual(api.key_cooldowns,before)
+        api.allowance_metadata.record(api.base,api.keys[1],{'models_enabled':False})
+        self.assertFalse(api.allowed_rate_retry_ready());self.assertEqual(api.key_cooldowns,before)
+    def test_rate_retry_not_ready_when_all_accounts_cooling_or_paid(self):
+        api=self.api();api.key_cooldowns={0:time.time()+2700,1:time.time()+60}
+        api.key_statuses={0:'temporary_rate_limit',1:'temporary_rate_limit'}
+        before=dict(api.key_cooldowns)
+        self.assertFalse(api.allowed_rate_retry_ready());self.assertEqual(api.key_cooldowns,before)
+        api.key_cooldowns={};api.fallback_model='paid-model'
+        self.assertFalse(api.allowed_rate_retry_ready())
     def test_generic_connection_error_has_no_zero_dispatch_proof(self):
         error=ConnectionError('Configured accounts are temporarily in network cooldown; respect Retry-After: 60')
         self.assertNotIsInstance(error,ProviderCooldown)

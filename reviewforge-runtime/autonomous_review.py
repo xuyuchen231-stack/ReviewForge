@@ -306,17 +306,20 @@ def checkpoint_call(api,state,path,system,payload,role):
     state['request_table_bytes_saved']=before_table_bytes-state['request_payload_bytes']
     reservation_sequence=None
     state['last_request_binding']=digest(json.dumps([system,encoded_payload,role],ensure_ascii=False,separators=(',',':')))
-    if state.get('strict_resume_budget') and hasattr(api,'refresh_allowance_metadata'):
-        api.refresh_allowance_metadata(deadline=min(budget,time.time()+60),stale_only=True)
     # Formatting feedback does not create a fresh provider-refusal allowance.
     retry_payload={k:v for k,v in payload.items() if k!='format_retry'}
     retry_binding=digest(json.dumps([system,encode_context_payload(retry_payload),role],ensure_ascii=False,separators=(',',':')))
     retry_state=state.setdefault('provider_wait_attempts',{}).setdefault(retry_binding,{})
+    if retry_state.get('deferred_retry') is not None:
+        from provider_recovery import validate_deferred_retry
+        validate_deferred_retry(state,path,retry_binding,retry_state,budget)
     def send_once():
         nonlocal reservation_sequence
         left=budget-time.time()
         if left<=2:raise TimeoutError('Run time budget reached before provider retry')
         if state.get('strict_resume_budget'):
+            if hasattr(api,'refresh_allowance_metadata'):
+                api.refresh_allowance_metadata(deadline=min(budget,time.time()+60),stale_only=True)
             if hasattr(api,'transport_admission'):api.transport_admission()
             if reservation_sequence is None:
                 from strict_resume import reserve_request

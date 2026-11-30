@@ -1,5 +1,5 @@
 """Bounded same-process retries for trusted provider rate-limit evidence only."""
-import time
+import math,time
 from provider_errors import ProviderCooldown,ProviderRetryLimit
 
 def call_with_provider_wait(operation, *, deadline, on_wait, retry_state=None,
@@ -15,8 +15,50 @@ def call_with_provider_wait(operation, *, deadline, on_wait, retry_state=None,
     def budget():return deadline() if callable(deadline) else deadline
     while True:
         count=retry_state.get('rate_limit_dispatches',0)
-        if count>=max_rate_limit_dispatches:raise ProviderRetryLimit(count,max_rate_limit_dispatches)
-        try:return operation()
+        deferred_admitted=False
+        if count>=max_rate_limit_dispatches:
+            # Source/journal/deadline binding is verified by the caller. Only
+            # this narrow one-use grant may admit post-circuit transport work.
+            grant=retry_state.get('deferred_retry')
+            valid=(isinstance(grant,dict) and type(grant.get('baseline_rate_dispatches')) is int
+                   and grant['baseline_rate_dispatches']==count==max_rate_limit_dispatches
+                   and type(grant.get('max_additional_dispatches')) is int
+                   and grant['max_additional_dispatches']==1
+                   and isinstance(grant.get('grant_binding'),str) and bool(grant['grant_binding'])
+                   and type(grant.get('not_before_epoch')) in (int,float)
+                   and math.isfinite(grant['not_before_epoch']))
+            successful_recovery=(valid and grant.get('used') is True
+                                 and retry_state.get('success_at_count')==count)
+            if not successful_recovery:
+                if not valid or grant.get('used') is not False:raise ProviderRetryLimit(count,max_rate_limit_dispatches)
+                until=grant['not_before_epoch']
+                local_cooldown=ProviderCooldown(until,dispatch_count=0,category='account',subtype='rate_limit')
+                while True:
+                    now=clock();end=budget()-2
+                    if now>=end:raise local_cooldown
+                    if now>=until:break
+                    delay=min(20,until-now,end-now)
+                    on_wait({'status':'WAITING_FOR_PROVIDER','category':'account','subtype':'rate_limit',
+                             'dispatch_count':0,'rate_limit_dispatches':count,
+                             'retry_not_before_epoch':until,'original_budget_deadline':budget(),
+                             'observed_at_epoch':now,'wait_seconds':delay,
+                             'grant_binding':grant['grant_binding']})
+                    sleep(delay)
+                # Persist consumption before invoking operation, even if its
+                # response is an error. Never clear cumulative refusal counts.
+                grant['used']=True
+                grant['used_at_epoch']=clock()
+                on_wait({'status':'RECOVERY_ADMITTED','category':'account','subtype':'rate_limit',
+                         'dispatch_count':0,'rate_limit_dispatches':count,
+                         'retry_not_before_epoch':until,'original_budget_deadline':budget(),
+                         'observed_at_epoch':clock(),'wait_seconds':0,
+                         'grant_binding':grant['grant_binding']})
+                deferred_admitted=True
+        if deferred_admitted and clock()>=budget()-2:raise local_cooldown
+        try:
+            result=operation()
+            if deferred_admitted:retry_state['success_at_count']=count
+            return result
         except ProviderCooldown as exc:
             if exc.subtype!='rate_limit':raise
             count=retry_state.get('rate_limit_dispatches',0)
