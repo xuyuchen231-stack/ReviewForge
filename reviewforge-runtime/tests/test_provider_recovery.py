@@ -106,8 +106,8 @@ class DeferredReceiptTests(unittest.TestCase):
         expected=copy.deepcopy(before);expected['provider_wait_attempts'][f[3]]['deferred_retry']=f[6]['deferred_retry']
         self.assertEqual(state,expected);self.assertEqual(json.loads(f[1].read_text()),state)
 
-    def successor_fixture(self):
-        f=self.fixture();root,path,state,binding,old_path,old_receipt,_,journal,physical=f
+    def successor_fixture(self,binding=None):
+        f=self.fixture(binding);root,path,state,binding,old_path,old_receipt,_,journal,physical=f
         old_retry=copy.deepcopy(state['provider_wait_attempts'][binding])
         old_retry['rate_limit_dispatches']=4
         old_retry['deferred_retry'].update(used=True,used_at_epoch=123)
@@ -189,6 +189,87 @@ class DeferredReceiptTests(unittest.TestCase):
             write(f[4],receipt)
             with self.subTest(change=change),self.assertRaises(ValueError):
                 prepare_deferred_retry(f[2],f[1],f[4],file_sha(f[4]),3801)
+
+    def physical_mode_fixture(self,binding=None):
+        from provider_recovery import prepare_deferred_retry
+        f=self.successor_fixture(binding);root,path,state,binding,previous_path,previous,_,journal,physical=f
+        current=prepare_deferred_retry(state,path,previous_path,file_sha(previous_path),3801)
+        current['deferred_retry'].update(used=True,used_at_epoch=2100)
+        current['rate_limit_dispatches']=5
+        current['last_rate_limit']={'rate_limit_dispatches':5,'dispatch_count':1,'retry_not_before_epoch':2111}
+        state['provider_wait_attempts'][binding]=current
+        token={'request_id':'r4','binding':binding,'scope':'transport','role':'reviewer','started_epoch':2101}
+        with journal.open('a') as stream:
+            for row in ({**token,'status':'STARTED'},{**token,'status':'REFUSED','error_type':'HTTP 429','charge_unknown':False,'usage':{}}):
+                stream.write(json.dumps(row)+'\n')
+        write(physical,{'total':5,'chargeable_or_unknown':0});raw=journal.read_bytes()
+        snapshot={k:copy.deepcopy(v) for k,v in current.items() if k!='deferred_retry_history'}
+        history=current['deferred_retry_history']
+        receipt=copy.deepcopy(previous)
+        receipt.update(continuation_mode='original_physical_budget',baseline_rate_dispatches=5,max_additional_dispatches=19,not_before_epoch=2114,
+            predecessor={'retry_state_sha256':canonical_sha(snapshot),'receipt_sha256':current['deferred_retry']['grant_binding'],
+                         'history_length':len(history),'history_sha256':canonical_sha(history)})
+        receipt['journal'].update(prefix_bytes=len(raw),prefix_sha256=hashlib.sha256(raw).hexdigest(),refusal_ids=['r0','r1','r2','r3','r4'])
+        receipt['physical_budget'].update(sha256=file_sha(physical),baseline_total=5)
+        receipt['header_evidence'][0].update(observed_at_epoch=2101,provider_retry_not_before_epoch=2111)
+        receipt_path=root/'rate_wait/rate_wait_policy.json';write(receipt_path,receipt);write(path,state)
+        return root,path,state,binding,receipt_path,receipt,current,journal,physical
+    def test_physical_mode_accepts_same_auth_only_with_original_remaining_budget_and_exact_history(self):
+        from provider_recovery import prepare_deferred_retry,validate_deferred_retry
+        f=self.physical_mode_fixture();before=copy.deepcopy(f[2])
+        proposed=prepare_deferred_retry(f[2],f[1],f[4],file_sha(f[4]),3801)
+        self.assertEqual(f[2],before);self.assertEqual(len(proposed['deferred_retry_history']),2)
+        self.assertEqual(proposed['deferred_retry']['continuation_mode'],'original_physical_budget')
+        self.assertEqual(proposed['deferred_retry']['max_additional_dispatches'],19)
+        self.assertEqual(validate_deferred_retry(f[2],f[1],f[3],proposed,3801),f[5])
+        f[5]['max_additional_dispatches']=20;write(f[4],f[5])
+        with self.assertRaises(ValueError):prepare_deferred_retry(f[2],f[1],f[4],file_sha(f[4]),3801)
+    def test_physical_mode_revalidates_actual_total_and_charge_cap_before_dispatch(self):
+        from provider_recovery import prepare_deferred_retry,validate_deferred_retry
+        from efficient_payload import InputBudgetExceeded
+        f=self.physical_mode_fixture();proposed=prepare_deferred_retry(f[2],f[1],f[4],file_sha(f[4]),3801)
+        proposed['deferred_retry'].update(used=True,used_at_epoch=2114)
+        for number in range(5,24):
+            token={'request_id':'r'+str(number),'binding':f[3],'scope':'transport','role':'reviewer','started_epoch':2115+number}
+            with f[7].open('a') as stream:
+                for row in ({**token,'status':'STARTED'},{**token,'status':'REFUSED','error_type':'HTTP 429','charge_unknown':False,'usage':{}}):
+                    stream.write(json.dumps(row)+'\n')
+        write(f[8],{'total':24,'chargeable_or_unknown':0});proposed['rate_limit_dispatches']=24
+        validate_deferred_retry(f[2],f[1],f[3],proposed,3801)
+        with self.assertRaises(InputBudgetExceeded):validate_deferred_retry(f[2],f[1],f[3],proposed,3801,for_dispatch=True)
+
+    def test_checkpoint_mode_uses_one_physical_ledger_for_format_feedback_then_restores_api(self):
+        from provider_recovery import prepare_deferred_retry
+        from autonomous_review import checkpoint_call
+        from evidence_transport import encode_context_payload
+        from synthesis_pipeline import digest
+        from request_accounting import TransportTracker
+        payload={'units':[]}
+        binding=digest(json.dumps(['review',encode_context_payload(payload),'reviewer'],ensure_ascii=False,separators=(',',':')))
+        f=self.physical_mode_fixture(binding);state=f[2]
+        state['provider_wait_attempts'][binding]=prepare_deferred_retry(state,f[1],f[4],file_sha(f[4]),3801)
+        observations=[]
+        class API:
+            max_tokens=4000
+            def refresh_allowance_metadata(self,**kwargs):pass
+            def chat(self,system,user,role='writer'):
+                wire=digest(json.dumps([system,user,role],ensure_ascii=False,separators=(',',':')))
+                override=getattr(self,'transport_request_binding',None);observations.append((wire,override))
+                tracker=TransportTracker(f[7].parent,override or wire,role,len(user))
+                token=tracker.reserve('fixture:free',6,'primary');tracker.finish(token,'RETURNED',{'total_tokens':2})
+                return '{"accept":false}'
+        api=API()
+        with patch('provider_wait.time.time',return_value=2114):
+            checkpoint_call(api,state,f[1],'review',payload,'reviewer')
+            self.assertFalse(hasattr(api,'transport_request_binding'))
+            checkpoint_call(api,state,f[1],'review',{'units':[],'format_retry':{'error':'malformed'}},'reviewer')
+            self.assertFalse(hasattr(api,'transport_request_binding'))
+            state['phase']='delivery'
+            checkpoint_call(api,state,f[1],'translation',{'translation_request':'different source'},'writer')
+        self.assertEqual(observations[0][1],binding);self.assertEqual(observations[1][1],binding)
+        self.assertNotEqual(observations[0][0],observations[1][0]);self.assertIsNone(observations[2][1])
+        self.assertEqual(json.loads(f[8].read_text())['total'],7)
+        self.assertEqual(state['provider_wait_attempts'][binding]['rate_limit_dispatches'],5)
 
     def checkpoint_fixture(self):
         from synthesis_pipeline import digest

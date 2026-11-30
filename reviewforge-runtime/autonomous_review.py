@@ -313,10 +313,13 @@ def checkpoint_call(api,state,path,system,payload,role):
     if retry_state.get('deferred_retry') is not None:
         from provider_recovery import validate_deferred_retry
         validate_deferred_retry(state,path,retry_binding,retry_state,budget)
+    physical_mode=retry_state.get('deferred_retry',{}).get('continuation_mode')=='original_physical_budget'
     def send_once():
         nonlocal reservation_sequence
         left=budget-time.time()
         if left<=2:raise TimeoutError('Run time budget reached before provider retry')
+        if physical_mode:
+            validate_deferred_retry(state,path,retry_binding,retry_state,budget,for_dispatch=True)
         if state.get('strict_resume_budget'):
             if hasattr(api,'refresh_allowance_metadata'):
                 api.refresh_allowance_metadata(deadline=min(budget,time.time()+60),stale_only=True)
@@ -328,7 +331,13 @@ def checkpoint_call(api,state,path,system,payload,role):
         state['last_request_role']=role;state['last_request_started']=time.time();atomic_json(path,state)
         api.call_timeout=request_budget;api.request_timeout=max(1,min(300 if whole_unit else 150,int(left)))
         api.deadline=min(budget,time.time()+request_budget)
-        return api.chat(system,encoded_payload,role=role)
+        if not physical_mode:return api.chat(system,encoded_payload,role=role)
+        missing=object();previous=getattr(api,'transport_request_binding',missing)
+        api.transport_request_binding=retry_binding
+        try:return api.chat(system,encoded_payload,role=role)
+        finally:
+            if previous is missing:delattr(api,'transport_request_binding')
+            else:api.transport_request_binding=previous
     def provider_wait(record):
         state['provider_wait']={**record,'request_binding':retry_binding,'phase':state.get('phase'),'role':role}
         atomic_json(path,state)

@@ -9,13 +9,13 @@ def _require(condition,message):
 
 def _finite(value):return type(value) in (int,float) and math.isfinite(value)
 
-def validate_deferred_retry(state,state_path,request_binding,retry_state,request_deadline_epoch):
+def validate_deferred_retry(state,state_path,request_binding,retry_state,request_deadline_epoch,for_dispatch=False):
     """Read-only validation; the caller supplies the trusted receipt hash."""
-    try:return _validate(state,state_path,request_binding,retry_state,request_deadline_epoch)
+    try:return _validate(state,state_path,request_binding,retry_state,request_deadline_epoch,for_dispatch)
     except (KeyError,TypeError,IndexError,AttributeError,OSError,UnicodeError) as exc:
         raise ValueError('Invalid deferred provider recovery evidence') from None
 
-def _validate(state,state_path,request_binding,retry_state,request_deadline_epoch):
+def _validate(state,state_path,request_binding,retry_state,request_deadline_epoch,for_dispatch=False):
     state_file=Path(state_path).resolve()
     _require(state_file.parent.parent.name=='autonomous_runs','Recovery requires the original run layout')
     root=state_file.parents[3]
@@ -41,10 +41,12 @@ def _validate(state,state_path,request_binding,retry_state,request_deadline_epoc
     _require(canonical_sha(state['strict_resume_budget'])==receipt['strict_budget_sha256']==auth['strict_budget_sha256'],'Recovery strict budget changed')
     _require(state['coherence_rounds']==receipt['coherence_round']==state['coherence_revalidation']['round']
              and state['coherence_revalidation']['binding_sha256']==receipt['coherence_revalidation_binding_sha256'],'Recovery coherence marker changed')
+    physical_mode=receipt.get('continuation_mode')=='original_physical_budget'
+    _require(receipt.get('continuation_mode') in (None,'original_physical_budget') and grant.get('continuation_mode')==receipt.get('continuation_mode'),'Recovery continuation mode changed')
     baseline=receipt['baseline_rate_dispatches']
     _require(type(baseline) is int and 3<=baseline<24
-             and type(receipt['max_additional_dispatches']) is int and receipt['max_additional_dispatches']==1,'Recovery cannot increase retry allowance')
-    _require(type(retry_state['rate_limit_dispatches']) is int and retry_state['rate_limit_dispatches']>=baseline,'Recovery cumulative refusal count decreased')
+             and type(receipt['max_additional_dispatches']) is int and receipt['max_additional_dispatches']==(24-baseline if physical_mode else 1),'Recovery cannot increase retry allowance')
+    _require(type(retry_state['rate_limit_dispatches']) is int and baseline<=retry_state['rate_limit_dispatches']<=24,'Recovery cumulative refusal count decreased')
     _validate_history(root,receipt,retry_state,baseline)
     for field in ('not_before_epoch','baseline_rate_dispatches','max_additional_dispatches'):
         _require(type(grant[field]) is type(receipt[field]) and grant[field]==receipt[field],'Recovery grant differs from bound receipt')
@@ -100,10 +102,15 @@ def _validate(state,state_path,request_binding,retry_state,request_deadline_epoc
                  and len(finishes)==len({row['request_id'] for row in finishes})
                  and {row['request_id'] for row in finishes}<={row['request_id'] for row in starts},'Recovery durable physical history changed')
         _require(current['chargeable_or_unknown']==current['total']-sum(known_refusal(row) for row in finishes),'Recovery chargeable counter changed')
-        if retry_state.get('success_at_count')==baseline:
+        if physical_mode:
+            _require(current['chargeable_or_unknown']<=3 and retry_state['rate_limit_dispatches']==sum(row.get('status')=='REFUSED' and row.get('error_type')=='HTTP 429' for row in finishes),'Recovery rate count or original charge cap changed')
+        if retry_state.get('success_at_count')==(retry_state['rate_limit_dispatches'] if physical_mode else baseline):
             suffix=[json.loads(line) for line in raw[size:].splitlines() if line.strip()]
             _require(any(row.get('binding')==request_binding and row.get('scope')=='transport' and row.get('status')=='RETURNED'
                          and row.get('started_epoch',0)>=grant['used_at_epoch'] for row in suffix),'Recovery success has no durable returned transport')
+    if physical_mode and for_dispatch and (current['total']>=24 or current['chargeable_or_unknown']>=3):
+        from efficient_payload import InputBudgetExceeded
+        raise InputBudgetExceeded('Original physical request budget exhausted; no HTTP send made')
     return receipt
 
 def _history_link(receipt,history):
@@ -147,7 +154,9 @@ def _validate_history(root,receipt,retry_state,baseline):
         _require(old_journal==_path(root,receipt['journal']['path'])
                  and 0<old_proof['prefix_bytes']<=receipt['journal']['prefix_bytes']
                  and hashlib.sha256(old_journal.read_bytes()[:old_proof['prefix_bytes']]).hexdigest()==old_proof['prefix_sha256'],'Recovery predecessor journal prefix changed')
-    _require(receipt['authorization_sha256'] not in previous_auths,'Recovery successor requires a new explicit authorization')
+    if receipt.get('continuation_mode')=='original_physical_budget':
+        _require(receipt['authorization_sha256']==old['authorization_sha256'],'Physical-budget continuation requires the current authorization')
+    else:_require(receipt['authorization_sha256'] not in previous_auths,'Recovery successor requires a new explicit authorization')
 
 def prepare_deferred_retry(state,state_path,receipt_path,receipt_sha,request_deadline_epoch):
     """Build and validate a proposed grant/history on a copy; never mutate state."""
@@ -166,6 +175,7 @@ def prepare_deferred_retry(state,state_path,receipt_path,receipt_sha,request_dea
         history.append(entry)
     proposed['deferred_retry']={'receipt_path':str(Path(receipt_path).resolve()),'grant_binding':receipt_sha,
         **{field:receipt[field] for field in ('not_before_epoch','baseline_rate_dispatches','max_additional_dispatches')},'used':False}
+    if 'continuation_mode' in receipt:proposed['deferred_retry']['continuation_mode']=receipt['continuation_mode']
     validate_deferred_retry(state,state_path,binding,proposed,request_deadline_epoch)
     return proposed
 

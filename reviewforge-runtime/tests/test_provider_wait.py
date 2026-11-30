@@ -161,6 +161,36 @@ class ProviderWaitTests(unittest.TestCase):
         self.assertEqual(self.helper()(lambda:'format result',deadline=200,on_wait=lambda row:None,retry_state=state,clock=lambda:100),'format result')
         self.assertEqual(state['rate_limit_dispatches'],4)
 
+    def physical_mode_state(self):
+        state=self.deferred_state()
+        state.update(rate_limit_dispatches=5)
+        state['deferred_retry'].update(baseline_rate_dispatches=5,max_additional_dispatches=19,continuation_mode='original_physical_budget')
+        return state
+    def test_physical_mode_waits_each_429_and_returns_scientific_negative_without_reset(self):
+        now=[100.0];state=self.physical_mode_state();calls=[];waits=[]
+        def operation():
+            calls.append(now[0])
+            if len(calls)<3:raise ProviderCooldown(now[0]+45,dispatch_count=1,category='account',subtype='rate_limit')
+            return '{"accept":false}'
+        def sleep(delay):waits.append(delay);now[0]+=delay
+        self.assertEqual(self.helper()(operation,deadline=500,on_wait=lambda row:None,retry_state=state,retry_ready=lambda:True,sleep=sleep,clock=lambda:now[0]),'{"accept":false}')
+        self.assertEqual(calls,[100,145,190]);self.assertEqual(state['rate_limit_dispatches'],7)
+        self.assertEqual(state['success_at_count'],7);self.assertTrue(all(delay<=20 for delay in waits))
+    def test_physical_mode_stops_at_original_24_without_a_twentieth_new_send(self):
+        now=[100.0];state=self.physical_mode_state();calls=[]
+        def operation():
+            calls.append(1);raise ProviderCooldown(now[0]+1,dispatch_count=1,category='account',subtype='rate_limit')
+        with self.assertRaises(ProviderRetryLimit):
+            self.helper()(operation,deadline=500,on_wait=lambda row:None,retry_state=state,sleep=lambda delay:now.__setitem__(0,now[0]+delay),clock=lambda:now[0])
+        self.assertEqual(len(calls),19);self.assertEqual(state['rate_limit_dispatches'],24)
+    def test_physical_mode_preserves_latest_cooldown_across_same_process_reentry(self):
+        now=[100.0];state=self.physical_mode_state();state['deferred_retry'].update(used=True,used_at_epoch=100)
+        state['rate_limit_dispatches']=6
+        state['last_rate_limit']={'rate_limit_dispatches':6,'retry_not_before_epoch':145,'dispatch_count':1}
+        calls=[]
+        self.assertEqual(self.helper()(lambda:calls.append(now[0]) or 'ok',deadline=200,on_wait=lambda row:None,retry_state=state,retry_ready=lambda:True,sleep=lambda delay:now.__setitem__(0,now[0]+delay),clock=lambda:now[0]),'ok')
+        self.assertEqual(calls,[145]);self.assertEqual(state['rate_limit_dispatches'],6)
+
     def test_network_dispatch_and_string_lookalikes_are_not_retried(self):
         for error in (ProviderCooldown(101,dispatch_count=1,category='network'),RuntimeError('Provider rate limit (429); respect Retry-After: 1'),ValueError('malformed JSON')):
             with self.subTest(error=type(error).__name__),self.assertRaises(type(error)):
