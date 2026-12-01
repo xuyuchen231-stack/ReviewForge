@@ -58,6 +58,17 @@ class FigureAdaptationTests(unittest.TestCase):
         self.spec['replacements'][0]['captions']['en']='Changed claim.'
         with self.assertRaisesRegex(ValueError,'caption SHA'):f.load_manifest(self.run,self.spec)
 
+    def test_checked_layout_markers_are_preserved_without_weakening_figure_identity(self):
+        from publication_export import mark_wide_material
+        adapted,_=f.render_figure_view(self.source,self.run,self.spec)
+        marked=mark_wide_material(adapted)
+        self.assertNotEqual(marked,adapted)
+        self.assertEqual(f.render_figure_view(marked,self.run,self.spec)[0],marked)
+        for bad in (marked.replace('A supported figure','Changed scientific claim',1),
+                    marked.replace('rf-wide-0000-end','rf-wide-9999-end',1)):
+            with self.assertRaisesRegex(ValueError,'environment SHA'):
+                f.render_figure_view(bad,self.run,self.spec)
+
     def test_edited_original_figure_blocks(self):
         changed=self.source.replace('Old \\cite{A}.','An edited assertion \\cite{A}.',1)
         with self.assertRaisesRegex(ValueError,'environment SHA'):f.render_figure_view(changed,self.run,self.spec)
