@@ -2,6 +2,8 @@
 
 # ReviewForge · 中文指南
 
+新增正式流程：[完整窗口翻译、双语Overleaf独立编译、文献扩充与Python/MATLAB科研绘图](reviewforge-runtime/README_BILINGUAL_ASSETS_ZH.md)。保留既有审核计数与拒绝记录；文献候选、编译成功和图件生成均不冒充科学通过。
+
 [English](README.md) · [快速开始](#快速开始) · [工作流程](#工作流程) · [常见问题](#常见问题)
 
 > 面向科研综述写作的 AI 辅助工具：文献元数据检索、双模型写作与审稿、逐节修订、引用审计、英中 LaTeX/PDF 输出。

@@ -59,12 +59,12 @@ def _resume_windows_process(kernel,pid):
     finally:kernel.CloseHandle(snapshot)
 
 
-def run_process_tree(args,cwd=None,timeout=180):
+def run_process_tree(args,cwd=None,timeout=180,env=None):
     windows=os.name=='nt';kernel=None;job=None;process=None
     if windows:kernel,job=_windows_job()
     options={'creationflags':subprocess.CREATE_NEW_PROCESS_GROUP|subprocess.CREATE_NO_WINDOW|0x4} if windows else {'start_new_session':True}  # CREATE_SUSPENDED
     try:
-        process=subprocess.Popen(args,cwd=cwd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,errors='replace',**options)
+        process=subprocess.Popen(args,cwd=cwd,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,errors='replace',**options)
         if windows and not kernel.AssignProcessToJobObject(job,int(process._handle)):
             # Fail closed instead of launching an unbounded compiler.
             import ctypes

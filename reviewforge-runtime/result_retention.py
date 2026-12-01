@@ -142,25 +142,36 @@ def publish_latest(run,report,output=None,started=None,finished=None):
         return {'status':'WAITING_FOR_IMPROVEMENT_REVIEW','current_files':previous['files'],'reason':'Previous bilingual pair and editable source retained until a source-bound quality comparison passes.'}
     names={lang:'ReviewForge_开始'+_time_name(started)+'_结束'+_time_name(finished)+'_'+label+'.pdf' for lang,label in (('en','英文'),('zh','中文'))}
     archive=internal/'latest-source.zip';temporary=internal/(uuid.uuid4().hex+'.tmp')
-    with _new_zip(temporary) as z:
-        for language in ('en','zh'):z.write(out/('review_'+language+'.tex'),'review_'+language+'.tex')
-        reference=report.get('source_versions',report.get('editorial',{}).get('versions',{})).get('clean',{}).get('path')
-        if reference:
-            reference=_safe(reference,scope)
-            if reference.name=='full_cleaned.tex' and reference.is_file():z.write(reference,'full_cleaned.tex')
-        from autonomous_delivery import copy_project_assets
-        with tempfile.TemporaryDirectory(prefix='rf_source_assets_') as folder:
-            assets=Path(folder)
-            copied=copy_project_assets(out,assets,(out/'review_en.tex').read_text(encoding='utf-8')+'\n'+(out/'review_zh.tex').read_text(encoding='utf-8'))
-            if copied['missing']:raise ValueError('Editable source archive assets missing')
-            for path in sorted(assets.rglob('*')):
-                if path.is_file():z.write(path,'overleaf/'+path.relative_to(assets).as_posix())
-        for name in ('cuted.dtx','sttools.ins','README.md'):
-            path=out/'tex_support'/name
-            if path.is_file():z.write(_safe(path,out),'overleaf/tex_support/'+name)
-        z.write(out/'review_en.tex','overleaf/main.tex')
-        z.write(out/'review_zh.tex','overleaf/review_zh.tex')
-        z.writestr('run.json',json.dumps({'started_at':dt.datetime.fromtimestamp(started).astimezone().isoformat(),'finished_at':dt.datetime.fromtimestamp(finished).astimezone().isoformat(),'start_time_basis':basis,'source_sha256':{lang:report['review_'+lang+'_build']['source_sha256'] for lang in ('en','zh')},'expert_verified':False},ensure_ascii=False,indent=2))
+    portable=report.get('overleaf',{})
+    if portable.get('status')=='CLEAN_COMPILE_PASS_VISUAL_REVIEW_REQUIRED':
+        from portable_export import verified_cache
+        candidate=_safe(portable['directory'],out)
+        checked=verified_cache(candidate,portable['binding'])
+        if checked.get('native_source_sha256')!={lang:_sha(out/('review_'+lang+'.tex')) for lang in ('en','zh')}:
+            raise ValueError('Portable source archive belongs to another bilingual version')
+        shutil.copyfile(_safe(checked['zip'],candidate),temporary)
+    else:
+        # Compatibility for older nonportable exports; current delivery uses the
+        # verified bilingual package above, including its fonts and licenses.
+        with _new_zip(temporary) as z:
+            for language in ('en','zh'):z.write(out/('review_'+language+'.tex'),'review_'+language+'.tex')
+            reference=report.get('source_versions',report.get('editorial',{}).get('versions',{})).get('clean',{}).get('path')
+            if reference:
+                reference=_safe(reference,scope)
+                if reference.name=='full_cleaned.tex' and reference.is_file():z.write(reference,'full_cleaned.tex')
+            from autonomous_delivery import copy_project_assets
+            with tempfile.TemporaryDirectory(prefix='rf_source_assets_') as folder:
+                assets=Path(folder)
+                copied=copy_project_assets(out,assets,(out/'review_en.tex').read_text(encoding='utf-8')+'\n'+(out/'review_zh.tex').read_text(encoding='utf-8'))
+                if copied['missing']:raise ValueError('Editable source archive assets missing')
+                for path in sorted(assets.rglob('*')):
+                    if path.is_file():z.write(path,'overleaf/'+path.relative_to(assets).as_posix())
+            for name in ('cuted.dtx','sttools.ins','README.md'):
+                path=out/'tex_support'/name
+                if path.is_file():z.write(_safe(path,out),'overleaf/tex_support/'+name)
+            z.write(out/'review_en.tex','overleaf/main.tex')
+            z.write(out/'review_zh.tex','overleaf/review_zh.tex')
+            z.writestr('run.json',json.dumps({'started_at':dt.datetime.fromtimestamp(started).astimezone().isoformat(),'finished_at':dt.datetime.fromtimestamp(finished).astimezone().isoformat(),'start_time_basis':basis,'source_sha256':{lang:report['review_'+lang+'_build']['source_sha256'] for lang in ('en','zh')},'expert_verified':False},ensure_ascii=False,indent=2))
     with zipfile.ZipFile(temporary) as z:
         if z.testzip() is not None:raise ValueError('Source archive failed verification')
     staged_files={}
@@ -209,6 +220,9 @@ def _derived(path):
 def prune_build_artifacts(output,remove_page_images=True):
     root=Path(output).resolve();removed=0;size=0
     for path in list(root.rglob('*')):
+        # Exact package caches include their actual compiler evidence. Deleting
+        # it would turn unchanged successful exports into invalid caches.
+        if path.relative_to(root).parts[0]=='portable_exports':continue
         if path.is_file() and _derived(path) and (remove_page_images or path.suffix.lower()!='.png'):
             path=_safe(path,root);size+=path.stat().st_size;path.unlink();removed+=1
     return {'files_removed':removed,'bytes_reclaimed':size}

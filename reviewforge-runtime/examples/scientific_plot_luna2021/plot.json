@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "id": "luna2021_table4",
+  "backend": "python",
+  "kind": "paired_comparison",
+  "conclusion": "Fitted errors differ by state. DS1 fitting is distinct from independent DS2 validation.",
+  "title": "State-dependent benefits of hybrid rate modelling",
+  "metric": "RMSE",
+  "unit": "g/L",
+  "comparison_group": "Luna2021, Table4, DS1 fits",
+  "evaluation_kind": "fit",
+  "uncertainty": "not_reported",
+  "baseline_label": "Mechanistic",
+  "value_label": "Hybrid",
+  "width_mm": 183,
+  "height_mm": 100,
+  "show_relative_change": true,
+  "data": {
+    "path": "table4.csv",
+    "sha256": "df3dbf4e0cef989dd8c7bd36c2150c7fb937d3b6db9f0773984a177f4943087f"
+  },
+  "sources": [
+    {
+      "id": "luna2021",
+      "citekey": "luna2021",
+      "doi": "10.3390/pr9091560",
+      "kind": "published_table",
+      "path": "table4_excerpt.txt",
+      "sha256": "4237312d88be976a20856550ace7bec4c47fab41253c8d1fa2fb790af61d6477",
+      "quote": "Xr\n0.1060\n0.9255\n0.1037\n0.9288\nC\n0.1243\n0.8520\n0.0367\n0.9871\nN\n0.0080\n0.9790\n0.0076\n0.9810\nPHA\n0.1737\n0.6628\n0.0857\n0.9179",
+      "locator": "Table4, four species rows, mechanistic/hybrid RMSE columns; Results immediately before DS2 validation.",
+      "comparison_group": "Luna2021, Table4, DS1 fits",
+      "evaluation_kind": "fit",
+      "unit": "g/L",
+      "numeric_columns": {
+        "baseline": 0,
+        "value": 2
+      }
+    }
+  ]
+}

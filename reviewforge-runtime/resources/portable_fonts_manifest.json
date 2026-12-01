@@ -1,0 +1,61 @@
+{
+  "status": "UNCHANGED_FREE_FONT_FILES_AND_LICENSES",
+  "created_utc": "2026-11-30T10:25:00.391139+00:00",
+  "font_files_modified": false,
+  "families": {
+    "Fandol": {
+      "source": "https://ctan.org/pkg/fandol",
+      "download": "https://mirrors.ctan.org/obsolete/fonts/fandol.zip",
+      "upstream_archive_sha256": "9dedbe62c740eb9c8234c601ab9537907d81044a7942bbfb1626b089bec83839",
+      "license": "GPL3 with document embedding font exception; exact COPYING retained",
+      "license_file": "fandol/COPYING"
+    },
+    "TeX Gyre Termes/Heros": {
+      "sources": [
+        "https://ctan.org/pkg/tex-gyre-termes",
+        "https://ctan.org/pkg/tex-gyre-heros"
+      ],
+      "license": "Upstream GUST Font License, under LPPL1.3c or later; exact upstream text retained",
+      "license_file": "tex-gyre/GUST-FONT-LICENSE.txt"
+    },
+    "Latin Modern Mono": {
+      "source": "https://ctan.org/pkg/lm",
+      "license": "GUST Font License1.0, under LPPL1.3c or later",
+      "license_file": "latin-modern/GUST-FONT-LICENSE.TXT",
+      "style_note": "Regular/italic LM Mono10; bold/bolditalic LM Mono Light10 Bold/BoldOblique; explicit filenames declare the selection."
+    }
+  },
+  "files_sha256": {
+    "fandol/COPYING": "853b586f0d520493390e571431afaf36a5fbb27dcfd239338a7ee9b0505cb004",
+    "fandol/FandolFang-Regular.otf": "d838ad32ce2244d8144f408c37fe71065aba6fbbc80759a4d2aa2033948d5bc9",
+    "fandol/FandolHei-Bold.otf": "42ca2de27b45e16a284768673b6205a5add9e17871ee0e7db9c0d03f061d96fd",
+    "fandol/FandolHei-Regular.otf": "4afa97aa8751e0118617df88272b58d43691b5cffb7ea024c4580496e9f34d28",
+    "fandol/FandolKai-Regular.otf": "ea7e7fb4f9b3ac694a68d43946e04d21deed6e8c29a7c2d3081e1a4138f2f827",
+    "fandol/FandolSong-Bold.otf": "ffa76a70e128947a4dd22151d5ee829b23e24ce3cb6fe8ad49891cd1c2d9e9b9",
+    "fandol/FandolSong-Regular.otf": "a3820003227d4abe31fe28b493200d94a849ccfd078b50a019264f70353020b0",
+    "fandol/README": "8932d78a54ec4da6a3ff6e85c132f923bd8d6a7066f1e0eb3b3d8dae29bfb75c",
+    "tex-gyre/GUST-FONT-LICENSE.txt": "2bd69affc3da00715116f713f57eab9707e96daf3562ad0215987b15b9c16f73",
+    "tex-gyre/MANIFEST-TeX-Gyre-Heros.txt": "3263a067e409258be34027de883e618cc2c76c70135897835f65f3c569dec5d1",
+    "tex-gyre/MANIFEST-TeX-Gyre-Termes.txt": "f68e1704d13ab91fb1ef3c9f14e1db94c066c53aa2ac686879213e3619214bc7",
+    "tex-gyre/README-TeX-Gyre-Heros.txt": "cb41cbe4091a67a7a7b39df62553a7fc05f03e9014d7d1e148687967f3250188",
+    "tex-gyre/README-TeX-Gyre-Termes.txt": "2ca38f2af08da678b2cdb4ac99f8b3ff72fb7bdcc785ace290cd8ef1b2b947ab",
+    "tex-gyre/texgyreheros-bold.otf": "b170162835f4efc288886dd4231406dc47e19b614cf4416836635599d44a7d60",
+    "tex-gyre/texgyreheros-bolditalic.otf": "166fc6d068d9c9974281555cb3d730365537a9b676ab269bb5163f5a75496505",
+    "tex-gyre/texgyreheros-italic.otf": "6473df7fa107b3fb4be38973710afe22b0640c2ac076d5337cf126bed9aa108c",
+    "tex-gyre/texgyreheros-regular.otf": "6ae1a09d5a940367b7aaaa91ee8bd8a2c333bfe193e7096e23f931357d62081f",
+    "tex-gyre/texgyretermes-bold.otf": "2fb3e952065fa153c7e4e64e04b98b9d79225739b6025aa3f0f0782d299ff61e",
+    "tex-gyre/texgyretermes-bolditalic.otf": "1bf6af99cb0e26c12951317032d79b96ae009551e59ccf02a5b24f325ecfec87",
+    "tex-gyre/texgyretermes-italic.otf": "6dd103a1672e50568cd2f8a706ccd48443d44d7d073a59d2286f4e6f746575d6",
+    "tex-gyre/texgyretermes-regular.otf": "cc3fe7c707b81428d23d54df3eadd9228a2bf6a4d43125d94df56f5f63134659",
+    "latin-modern/GUST-FONT-LICENSE.TXT": "49ea6cb9257bbee0a3979c48a774cd221550ac1c20c95549efe45fc99cc18050",
+    "latin-modern/lmmono10-italic.otf": "14e6328a5383d2b927c47051093ce0aff60deea07e6df71b8b99ee8d9c2ff8f2",
+    "latin-modern/lmmono10-regular.otf": "22deb6d3be3ffcb40b33f0e010afb256c677d97c2a2bdee1f5740cdc97751558",
+    "latin-modern/lmmonolt10-bold.otf": "2f4ae1bd30d4203a1c74c61d61dddbd5e2c2d5a7001d456b1b98e08b7c47ffb9",
+    "latin-modern/lmmonolt10-boldoblique.otf": "a739b6deaafe0b9e8ae1eec9db1f425c52e1f6f483ca8e07e359bdd118310bba",
+    "latin-modern/MANIFEST-Latin-Modern.TXT": "402c79f4ede8548a6fe6f82f42f0288cb0243ba2403dfdeeaadf55d189a46fae",
+    "latin-modern/README-Latin-Modern.TXT": "7cac4a4a78985ccb1ed429bb2eddf32eeb2e413c94493c7b268385bb7b525250",
+    "LPPL-1.3c.txt": "c1ae6e179a6d28bbd5c483fbacc744acc75e922d598281dc3390aab26126e163",
+    "PORTABLE_FONT_NOTICE.md": "c2fdd843ace95925c6d2231fa5cc7b4524138d7a5f6c1c9dcc2b95c8548b0c15"
+  },
+  "public_bundle_excludes_private_provenance_and_original_archive": true
+}

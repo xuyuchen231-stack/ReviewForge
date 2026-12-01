@@ -78,8 +78,7 @@ class WorkflowTests(unittest.TestCase):
   def call(system,payload,role):
    count[0]+=1
    if role=='reviewer':return 'a 1111 -'
-   if 'sequence' in payload:
-    return '{"segments":[{"id":"s0","text":"生长增加。"}]}'
+   if count[0]>1:return '<u id="a">生长增加。</u>'
    return 'invalid'
   real=workflow.atomic_json
   def interrupt(path,value):
@@ -92,16 +91,16 @@ class WorkflowTests(unittest.TestCase):
    path=Path(d)/'workflow.json';state=json.loads(path.read_text(encoding='utf-8'));state['finished_epoch']=1;path.write_text(json.dumps(state),encoding='utf-8')
    before=count[0];result=run_units([unit],call,Path(d),'ctx')
    self.assertEqual(result['a'],'生长增加。');self.assertEqual(count[0]-before,1)
- def test_structural_failure_uses_fixed_slots_then_full_pair_review(self):
+ def test_structural_failure_uses_remaining_whole_unit_then_full_pair_review(self):
   source,saved=mask_tex('Growth $x=1$ increases.');seen=[]
   def call(system,payload,role):
    seen.append((role,'sequence' in payload))
    if role=='reviewer':return 'a 1111 -'
-   if 'sequence' in payload:return json.dumps({'segments':[{'id':'s0','text':'生长'},{'id':'s1','text':'增加。'}]})
+   if len(seen)>1:return '<u id="a">生长[[0]]增加。</u>'
    return '<u id="a">生长[[999]]增加。</u>'
   with tempfile.TemporaryDirectory() as d:
    result=run_units([{'id':'a','source':source,'saved':saved}],call,Path(d),'ctx')
-   self.assertEqual(seen,[('writer',False),('writer',True),('reviewer',False)])
+   self.assertEqual(seen,[('writer',False),('writer',False),('reviewer',False)])
    state=json.loads((Path(d)/'workflow.json').read_text(encoding='utf-8'))
    self.assertEqual(len(state['units']['a']['drafts']),1);self.assertEqual(len(state['units']['a']['recovery_drafts']),1)
  def test_document_route_preserves_title_math_and_approved_prior(self):

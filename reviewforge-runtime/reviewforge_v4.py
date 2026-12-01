@@ -85,6 +85,8 @@ def short_author(work):
 
 def collect_literature(workspace, target=60, max_queries=6):
  workspace=Path(workspace); workspace.mkdir(parents=True,exist_ok=True)
+ from literature_expansion import configured_discovery
+ discovery=configured_discovery(workspace)
  existing=workspace/'literature.json'; papers=[]
  if existing.exists():
   try: papers=json.loads(existing.read_text(encoding='utf-8'))
@@ -127,7 +129,8 @@ def collect_literature(workspace, target=60, max_queries=6):
  atomic_json(existing,papers)
  make_bib(workspace,papers)
  atomic_json(workspace/'reports/literature_gate.json',{'target':target,'unique_registered_records':len(papers),
-  'passed':len(papers)>=target,'metadata_only_not_semantically_verified':len(papers),'search_log':log})
+  'passed':len(papers)>=target,'status':'BIBLIOGRAPHIC_DISCOVERY_ONLY','scientific_coverage_passed':False,
+  'candidate_reference_chaining':discovery,'metadata_only_not_semantically_verified':len(papers),'search_log':log})
  return papers
 
 def make_bib(ws,papers):

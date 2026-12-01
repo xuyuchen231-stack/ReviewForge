@@ -8,6 +8,20 @@ from result_retention import publish_latest,cleanup_validation
 
 
 class ResultRetentionTests(unittest.TestCase):
+    def test_verified_portable_bilingual_archive_is_the_published_source(self):
+        import zipfile
+        with tempfile.TemporaryDirectory() as folder:
+            run,out,report=self.setup_run(folder);candidate=out/'portable_exports/candidate';candidate.mkdir(parents=True)
+            package=candidate/'Overleaf_EN_ZH.zip'
+            with zipfile.ZipFile(package,'w') as archive:
+                archive.writestr('review_en.tex','Portable en');archive.writestr('review_zh.tex','Portable zh');archive.writestr('fonts/LICENSE.txt','Free license')
+            receipt={'status':'CLEAN_COMPILE_PASS_VISUAL_REVIEW_REQUIRED','binding':'abc','directory':str(candidate),'zip':str(package),
+                'native_source_sha256':{lang:report['review_'+lang+'_build']['source_sha256'] for lang in ('en','zh')},
+                'outputs':{'Overleaf_EN_ZH.zip':hashlib.sha256(package.read_bytes()).hexdigest()}}
+            (candidate/'packaging_verification.json').write_text(json.dumps(receipt),encoding='utf-8');report['overleaf']=receipt
+            result=publish_latest(run,report)
+            self.assertEqual(Path(result['source_archive']).read_bytes(),package.read_bytes())
+
     def test_open_old_pdf_defers_cleanup_without_failing_new_publication(self):
         with tempfile.TemporaryDirectory() as folder:
             run,out,report=self.setup_run(folder)

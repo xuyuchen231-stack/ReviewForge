@@ -51,6 +51,17 @@ Use the user's reference threshold. Prioritize verified representative studies
 over a generic bibliography quota. Normalize and verify bibliography metadata
 and DOI identifiers across both languages.
 
+For runtime literature expansion, bilingual export and quantitative figures, see
+`references/bilingual-scientific-assets.md`. Use scoped reference chaining to
+prepare candidates before writing; candidate metadata never counts as primary
+evidence or as an actual manuscript citation. Use complete translation windows
+and the existing bounded independent review, retaining exact pending envelopes.
+After Chinese compilation, use the formal portable bilingual exporter rather
+than a task-local packaging patch. Use source-bound Python or an installed MATLAB
+backend for quantitative plots, keeping data, executable source and provenance.
+Never label an unavailable Origin adapter, successful compile, or rendered plot
+as scientific or visual approval; preserve all cumulative limits and rejections.
+
 Plan figures around specific explanatory tasks. Show learned operators, state
 and observation paths, or feedback explicitly. Label data provenance and units
 on quantitative curves. Prefer verified research data for evidence figures.

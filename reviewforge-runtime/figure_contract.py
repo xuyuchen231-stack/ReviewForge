@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 
 
-def audit_vector(pdf, printed_width_mm=89, page_mm=(210, 297), min_font_pt=6.5):
+def audit_vector(pdf, printed_width_mm=89, page_mm=(210, 297), min_font_pt=6.5, max_area_fraction=.125):
     """Measure text after inclusion scaling; technical PASS is not visual approval."""
     import fitz
     pdf = Path(pdf)
@@ -41,8 +41,9 @@ def audit_vector(pdf, printed_width_mm=89, page_mm=(210, 297), min_font_pt=6.5):
             issues.append('No auditable vector text')
         elif small_labels or min(fonts) < min_font_pt * .65:
             issues.append('Text too small at printed width; simplify or reflow labels')
-        if printed_width_mm * height / (page_mm[0] * page_mm[1]) > .125:
-            issues.append('Graphic exceeds one eighth of page area')
+        if not 0<max_area_fraction<=.5:raise ValueError('Invalid declared figure area budget')
+        if printed_width_mm * height / (page_mm[0] * page_mm[1]) > max_area_fraction:
+            issues.append('Graphic exceeds one eighth of page area' if max_area_fraction==.125 else 'Graphic exceeds declared scientific data-plate area budget')
         if clipped:
             issues.append('Text extends outside exported figure')
     return {'schema': 'reviewforge-figure-contract-v1',
@@ -52,16 +53,17 @@ def audit_vector(pdf, printed_width_mm=89, page_mm=(210, 297), min_font_pt=6.5):
             'final_manuscript_placement_verified': False,
             'printed_width_mm': printed_width_mm, 'printed_height_mm': round(height, 3),
             'page_area_fraction': round(printed_width_mm * height / (page_mm[0] * page_mm[1]), 5),
+            'maximum_page_area_fraction':max_area_fraction,
             'smallest_printed_font_pt': round(min(fonts), 3) if fonts else None,
             'smallest_line_baseline_pt': round(min(baseline_fonts), 3) if baseline_fonts else None,
             'clipped_text': clipped, 'issues': issues,
             'pdf_sha256': hashlib.sha256(pdf.read_bytes()).hexdigest()}
 
 
-def require_vector_contract(pdf, report, printed_width_mm=89):
+def require_vector_contract(pdf, report, printed_width_mm=89, max_area_fraction=.125):
     from reviewforge import atomic_json
     pdf = Path(pdf)
-    report = dict(report, final_size=audit_vector(pdf, printed_width_mm))
+    report = dict(report, final_size=audit_vector(pdf, printed_width_mm,max_area_fraction=max_area_fraction))
     atomic_json(pdf.with_suffix('.manifest.json'), report)
     if report['final_size']['issues']:
         raise ValueError('Figure final-size check: ' + '; '.join(report['final_size']['issues']))

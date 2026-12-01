@@ -3,9 +3,38 @@ import hashlib,json,re,textwrap
 from pathlib import Path
 from reviewforge import atomic_json
 
+def snapshot_scientific_plan(workspace,run):
+    """Bind only declared numeric inputs into a portable run snapshot."""
+    import copy,shutil
+    from scientific_plotting import validate_spec,sha
+    workspace=Path(workspace).resolve();run=Path(run).resolve()
+    plan=copy.deepcopy(json.loads((workspace/'publication_figure_plan.json').read_text(encoding='utf-8')))
+    for spec in plan.get('figures',[]):
+        if spec.get('layout')!='scientific_plot':continue
+        if not re.fullmatch(r'[a-z][a-z0-9_-]{1,60}',spec.get('id','')):raise ValueError('Invalid scientific plot ID')
+        base=(workspace/spec['data_root']).resolve();validate_spec(spec['plot'],base)
+        target=run/'scientific_plot_inputs'/spec['id']
+        for record in [spec['plot']['data']]+spec['plot']['sources']:
+            source=(base/record['path']).resolve();destination=target/record['path']
+            if not destination.resolve().is_relative_to(target.resolve()):raise ValueError('Plot snapshot path escaped its root')
+            destination.parent.mkdir(parents=True,exist_ok=True)
+            if destination.exists() and sha(destination)!=record['sha256']:raise ValueError('An existing plot-input snapshot changed; preserve it for explicit versioning')
+            if not destination.exists():shutil.copyfile(source,destination)
+        spec['data_root']=str(target)
+    atomic_json(run/'publication_figure_plan.json',plan)
+    return plan
+
 def validate_plan(spec,known_keys):
     if not re.fullmatch(r'[a-z][a-z0-9_-]{1,60}',spec.get('id','')):raise ValueError('Invalid figure ID')
     if not spec.get('source_keys') or set(spec['source_keys'])-set(known_keys):raise ValueError('Figure needs existing source identities')
+    if spec.get('layout')=='scientific_plot':
+        if spec.get('span','single') not in ('single','double') or not all(spec.get(k) for k in ('caption','after_heading','lead_in','plot','data_root')):
+            raise ValueError('A located scientific plot needs its data root, role and insertion point')
+        if set(s.get('citekey') for s in spec['plot'].get('sources',[]))-set(spec['source_keys']):
+            raise ValueError('Plot sources must be cited by the actual figure')
+        from scientific_plotting import validate_spec
+        validate_spec(spec['plot'],Path(spec['data_root']))
+        return True
     if spec.get('layout')=='research_diagram':
         if spec.get('diagram') not in ('overview','scale','uncertainty'):raise ValueError('Unknown research diagram')
         if spec.get('span','single') not in ('single','double'):raise ValueError('Invalid figure span')
@@ -24,6 +53,19 @@ def validate_plan(spec,known_keys):
     return True
 
 def render_concept(spec,directory):
+    if spec.get('layout')=='scientific_plot':
+        import shutil
+        from scientific_plotting import render,sha
+        from figure_contract import require_vector_contract
+        directory=Path(directory);report=render(spec['plot'],Path(spec['data_root']),directory/'editable_plots')
+        for extension in ('pdf','svg','png'):
+            original=Path(report['directory'])/('figure.'+extension);target=directory/(spec['id']+'.'+extension)
+            if target.exists() and sha(target)!=sha(original):raise ValueError('Existing inserted scientific asset differs; preserve it for explicit replacement review')
+            if not target.exists():shutil.copyfile(original,target)
+        report=dict(report,spec=spec,source_keys=spec['source_keys'])
+        # Quantitative multi-panel plates need readable axes/data at final size;
+        # the compact conceptual-diagram budget remains unchanged elsewhere.
+        return require_vector_contract(directory/(spec['id']+'.pdf'),report,spec['plot'].get('width_mm',183),max_area_fraction=.35)
     if spec.get('layout')=='research_diagram':
         from review_overview_figure import render_overview
         report=render_overview(spec,directory)

@@ -1,6 +1,7 @@
 """Local delivery with independent build/translation budgets and no stale bilingual output."""
 import hashlib
 import re
+import subprocess
 from pathlib import Path
 import time
 import uuid
@@ -176,9 +177,7 @@ def deliver_outputs(run,state,report,chat,translate=True,allow_refinement=True,s
         report['review_en_build']['delivery_ready']=report['publication_acceptance']['delivery_ready']
         atomic_json(out/'publication_acceptance.json',report['publication_acceptance'])
         if report['publication_acceptance']['technical_ready']:
-            from publication_export import make_overleaf_project
-            try:report['overleaf']=make_overleaf_project(out)
-            except (ValueError,OSError) as exc:report['overleaf']={'status':'FAILED','reason':str(exc)[:200]}
+            report['overleaf']={'status':'PENDING_BILINGUAL_SOURCE_AND_COMPILE'}
     report['translation']='not_run_time_budget_or_disabled'
     if report.get('review_en_build',{}).get('status')=='FAILED':
         report['translation']='not_run_english_build_failed'
@@ -226,9 +225,29 @@ def deliver_outputs(run,state,report,chat,translate=True,allow_refinement=True,s
 
 def _compact_publication(run,out,report,chat=None):
     import os
+    if (Path(out)/'review_en.tex').is_file():
+        import json
+        from literature_expansion import coverage
+        policy_path=Path(run)/'reference_policy.json'
+        policy=json.loads(policy_path.read_text(encoding='utf-8')) if policy_path.is_file() else {}
+        report['reference_coverage']=coverage(run,policy.get('minimum_cited',60),tex=(Path(out)/'review_en.tex').read_text(encoding='utf-8'))
+        atomic_json(Path(out)/'reference_coverage.json',report['reference_coverage'])
+        if policy.get('enforce') is True and not report['reference_coverage']['ready_for_requested_coverage']:
+            report.setdefault('publication_acceptance',{}).update(delivery_ready=False,reference_coverage_ready=False)
+            atomic_json(Path(out)/'publication_acceptance.json',report['publication_acceptance'])
+            report['compact_results']={'status':'NOT_PUBLISHED','reason':'Explicit reference/evidence coverage requirement unmet; candidate metadata cannot replace cited primary evidence'}
+            return report
     if any(report.get(key,{}).get('status')=='NEEDS_REVIEW' for key in ('compact_figure_policy','chinese_compact_figure_policy')):
         report['compact_results']={'status':'NOT_PUBLISHED','reason':'Ambiguous figure ownership requires review; author material preserved'}
         return report
+    if (report.get('translation')=='generated' and all(report.get('review_'+lang+'_build',{}).get('status')=='PASS' for lang in ('en','zh'))
+            and all((Path(out)/('review_'+lang+'.tex')).is_file() for lang in ('en','zh'))):
+        from portable_export import package_bilingual
+        try:report['overleaf']=package_bilingual(out)
+        except (OSError,ValueError,RuntimeError,subprocess.TimeoutExpired) as exc:
+            report['overleaf']={'status':'FAILED','reason':type(exc).__name__+': '+str(exc)[:350]}
+            report['compact_results']={'status':'NOT_PUBLISHED','reason':'Portable bilingual source export failed; native accepted sources and budgets preserved'}
+            return report
     from result_retention import publish_latest,prune_build_artifacts,compare_completed_versions
     try:
         report['compact_results']=publish_latest(run,report,output=out)

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from translation_pipeline import mask_tex
 from translation_workflow import (
-    SLOT_SYSTEM, WRITE_SYSTEM, assemble_slots, budget_used, pack_unit,
+    SLOT_SYSTEM, WRITE_SYSTEM, WHOLE_WRITE_SYSTEM, assemble_slots, budget_used, pack_unit,
     read_slot_segments, repair_slots, run_units, sha, source_contract,
 )
 
@@ -34,7 +34,7 @@ class WholeRetryTests(unittest.TestCase):
                 return 'a 1111 -'
             if len([row for row in seen if row[2] == 'writer']) == 1:
                 return json.dumps({'segments': rows[:-1]})
-            self.assertEqual(system, WRITE_SYSTEM)
+            self.assertEqual(system, WHOLE_WRITE_SYSTEM)
             self.assertNotIn('sequence', payload)
             self.assertEqual(payload['units'][0]['text'], packed['text'])
             return self.whole(packed)
@@ -44,23 +44,15 @@ class WholeRetryTests(unittest.TestCase):
             record = state['units']['a']
             self.assertEqual(budget_used(record, 'writer'), 2)
             self.assertEqual(budget_used(record, 'reviewer'), 1)
-            self.assertEqual([row[0] for row in seen if row[2] == 'writer'], [SLOT_SYSTEM, WRITE_SYSTEM])
+            self.assertEqual([row[0] for row in seen if row[2] == 'writer'], [WHOLE_WRITE_SYSTEM, WHOLE_WRITE_SYSTEM])
             run_units([unit], lambda *args: self.fail('accepted unit resent'), Path(tmp), 'battery')
 
     def test_unknown_slot_does_not_discard_valid_requested_spans(self):
         unit, packed, slots, rows = self.fixture()
-        good = read_slot_segments(slots, {'segments': rows + [{'id': 's999', 'text': '多余文字'}]})
+        ignored=[]
+        good = read_slot_segments(slots, {'segments': rows + [{'id': 's999', 'text': '多余文字'}]},ignored=ignored)
         self.assertEqual(good, {row['id']: row['text'] for row in rows})
-        with tempfile.TemporaryDirectory() as tmp:
-            seen = []
-            def call(system, payload, role):
-                seen.append(role)
-                if role == 'reviewer': return 'a 1111 -'
-                return json.dumps({'segments': rows + [{'id': 's999', 'text': '多余文字'}]})
-            run_units([unit], call, Path(tmp), 'battery')
-            state = json.loads((Path(tmp) / 'workflow.json').read_text(encoding='utf-8'))
-            self.assertEqual(seen, ['writer', 'reviewer'])
-            self.assertEqual(state['units']['a']['history'][0]['ignored_segment_ids'], ['s999'])
+        self.assertEqual(ignored,['s999'])
 
     def test_existing_unapplied_second_slot_cache_keeps_original_envelope(self):
         from translation_source_transition import source_binding, source_snapshot
@@ -78,7 +70,7 @@ class WholeRetryTests(unittest.TestCase):
                 'role': 'writer', 'ids': ['a'], 'epoch': 1}
             (directory / 'requests' / (key + '.json')).write_text(json.dumps(request), encoding='utf-8')
             (directory / 'responses' / (key + '.json')).write_text(json.dumps({
-                'binding': key, 'text': json.dumps({'segments': rows[-1:]}), 'finish_reason': None}), encoding='utf-8')
+                'binding': key, 'text': json.dumps({'segments': rows[-1:]+[{'id':'s999','text':'多余文字'}]}), 'finish_reason': None}), encoding='utf-8')
             state = {'binding': source_binding([unit], context), 'source_manifest': source_snapshot([unit], context),
                 'started_epoch': 1, 'requests': {key: {'role': 'writer', 'ids': ['a'],
                 'status': 'RETURNED', 'applied': False, 'epoch': 1}}, 'units': {'a': {
@@ -97,6 +89,7 @@ class WholeRetryTests(unittest.TestCase):
             after = json.loads((directory / 'workflow.json').read_text(encoding='utf-8'))
             self.assertEqual(seen, ['reviewer'])
             self.assertEqual(after['units']['a']['recovery_drafts'], ['prior-applied-slot', key])
+            self.assertEqual(after['units']['a']['history'][0]['ignored_segment_ids'],['s999'])
             self.assertEqual(json.loads((directory / 'requests' / (key + '.json')).read_text(encoding='utf-8')), request)
 
     def test_whole_fallback_cannot_reorder_atoms_or_add_third_draft(self):
@@ -133,8 +126,8 @@ class WholeRetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             run_units([unit], call, Path(tmp), 'models')
             state = json.loads((Path(tmp) / 'workflow.json').read_text(encoding='utf-8'))
-            self.assertEqual(budget_used(state['units']['a'], 'writer'), 2)
-            self.assertEqual(events, ['writer', 'writer', 'reviewer'])
+            self.assertEqual(budget_used(state['units']['a'], 'writer'), 1)
+            self.assertEqual(events, ['writer', 'reviewer'])
 
     def test_exhausted_review_budget_does_not_spend_remaining_writer(self):
         unit, packed, slots, rows = self.fixture()
@@ -159,10 +152,12 @@ class WholeRetryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(ValueError, 'unresolved'):
                 run_units([unit], call, Path(tmp), 'battery')
-            self.assertEqual(seen, ['writer', 'writer', 'reviewer'])
+            self.assertEqual(seen, ['writer', 'reviewer', 'writer'])
             state = json.loads((Path(tmp) / 'workflow.json').read_text(encoding='utf-8'))
             self.assertFalse(state['units']['a']['accepted'])
-            self.assertEqual(state['units']['a']['reason'], 'wrong attribution')
+            self.assertIn('Same candidate previously rejected',state['units']['a']['reason'])
+            self.assertEqual(budget_used(state['units']['a'],'reviewer'),1)
+            self.assertTrue(any(r.get('reason')=='wrong attribution' for r in state['units']['a']['history']))
 
 
 if __name__ == '__main__': unittest.main()
