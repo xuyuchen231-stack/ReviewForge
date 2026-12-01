@@ -151,3 +151,47 @@ class DeliveryTests(unittest.TestCase):
     if unlimited:self.assertEqual(deadlines,[float('inf')]);self.assertEqual(seen,[None])
     else:self.assertEqual(seen,deadlines);self.assertLess(deadlines[0],state['deadline']);self.assertGreater(deadlines[0],time.time())
     self.assertNotIn('delivery_request_deadline',state);json.dumps(state,allow_nan=False)
+
+ def english_cache_fixture(self,run):
+  import hashlib,json
+  from delivery_checks import input_digests
+  out=run/'output';(out/'output').mkdir(parents=True);(out/'reports').mkdir();(out/'figures').mkdir()
+  (out/'review_en.tex').write_text(r'\documentclass[twocolumn]{article}\begin{document}Current English.\end{document}',encoding='utf-8')
+  (out/'figures/actual.pdf').write_bytes(b'actual current figure bytes')
+  (out/'output/review_en.fls').write_text('INPUT figures/actual.pdf\n',encoding='utf-8')
+  (out/'output/review_en.pdf').write_bytes(b'current compiled English PDF fixture')
+  digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
+  report={'status':'PASS','source_sha256':digest(out/'review_en.tex'),'pdf_sha256':digest(out/'output/review_en.pdf'),'inputs':input_digests(out,'review_en')}
+  (out/'reports/review_en_build.json').write_text(json.dumps(report),encoding='utf-8')
+  for name in ('review_zh.tex','output/review_zh.pdf','translation_provenance.json','reports/review_zh_build.json'):
+   (out/name).write_bytes(b'stale Chinese fixture')
+  return out
+
+ def test_translation_resume_keeps_only_hash_current_english_build(self):
+  from autonomous_delivery import quarantine_stale_outputs
+  with tempfile.TemporaryDirectory() as folder:
+   run=Path(folder);out=self.english_cache_fixture(run)
+   before={name:(out/name).read_bytes() for name in ('output/review_en.pdf','reports/review_en_build.json')}
+   archived=quarantine_stale_outputs(run)
+   for name,value in before.items():
+    self.assertTrue((out/name).is_file(),name+' was wrongly quarantined')
+    self.assertEqual((out/name).read_bytes(),value)
+   self.assertEqual(len(archived),4)
+   self.assertFalse((out/'review_zh.tex').exists());self.assertFalse((out/'output/review_zh.pdf').exists())
+
+ def test_changed_or_missing_inputs_force_english_quarantine(self):
+  from autonomous_delivery import quarantine_stale_outputs
+  changes=('source','figure','missing_figure','pdf','missing_report','invalid_report')
+  for change in changes:
+   with self.subTest(change=change),tempfile.TemporaryDirectory() as folder:
+    run=Path(folder);out=self.english_cache_fixture(run)
+    if change=='source':(out/'review_en.tex').write_text('Changed source',encoding='utf-8')
+    if change=='figure':(out/'figures/actual.pdf').write_bytes(b'changed figure')
+    if change=='missing_figure':(out/'figures/actual.pdf').unlink()
+    if change=='pdf':(out/'output/review_en.pdf').write_bytes(b'changed pdf')
+    if change=='missing_report':(out/'reports/review_en_build.json').unlink()
+    if change=='invalid_report':(out/'reports/review_en_build.json').write_text('[invalid JSON',encoding='utf-8')
+    archived=quarantine_stale_outputs(run)
+    self.assertFalse((out/'output/review_en.pdf').exists())
+    self.assertFalse((out/'reports/review_en_build.json').exists())
+    self.assertTrue(any(name.endswith('review_en.pdf') for name in archived))

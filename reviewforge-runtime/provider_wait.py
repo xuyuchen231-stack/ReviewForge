@@ -3,7 +3,7 @@ import math,time
 from provider_errors import ProviderCooldown,ProviderRetryLimit
 
 def call_with_provider_wait(operation, *, deadline, on_wait, retry_state=None,
-                            sleep=None, clock=None, max_rate_limit_dispatches=3, retry_ready=None):
+                            sleep=None, clock=None, max_rate_limit_dispatches=3, retry_ready=None, allow_network_wait=False):
     """Retry the identical operation after account cooldown; never parse error text.
 
     The caller may share retry_state across format attempts in one logical call.
@@ -81,7 +81,9 @@ def call_with_provider_wait(operation, *, deadline, on_wait, retry_state=None,
             if deferred_admitted or physical_mode:retry_state['success_at_count']=count
             return result
         except ProviderCooldown as exc:
-            if exc.subtype!='rate_limit':raise
+            network_wait=(allow_network_wait and exc.category=='network' and exc.subtype is None and exc.dispatch_count==0)
+            if exc.subtype!='rate_limit' and not network_wait:raise
+            if network_wait:retry_state['network_cooldown_waits']=retry_state.get('network_cooldown_waits',0)+1
             count=retry_state.get('rate_limit_dispatches',0)
             if exc.dispatch_count:
                 # Only one HTTP 429 produced this typed exception. Earlier
@@ -90,7 +92,7 @@ def call_with_provider_wait(operation, *, deadline, on_wait, retry_state=None,
                 retry_state['rate_limit_dispatches']=count
             # Keep the latest trusted cooldown even when the local circuit ends
             # before its next wait. A local refusal cap is not quota exhaustion.
-            retry_state['last_rate_limit']={'retry_not_before_epoch':exc.retry_not_before_epoch,
+            retry_state['last_network_cooldown' if network_wait else 'last_rate_limit']={'retry_not_before_epoch':exc.retry_not_before_epoch,
                 'observed_at_epoch':clock(),'dispatch_count':exc.dispatch_count,
                 'rate_limit_dispatches':count}
             if count>=limit:raise ProviderRetryLimit(count,limit) from exc
@@ -101,7 +103,7 @@ def call_with_provider_wait(operation, *, deadline, on_wait, retry_state=None,
             while True:
                 now=clock();end=budget()-2
                 if now>=end:raise
-                if not physical_mode and retry_ready is not None and (exc.dispatch_count or now>observed) and retry_ready() is True:break
+                if not network_wait and not physical_mode and retry_ready is not None and (exc.dispatch_count or now>observed) and retry_ready() is True:break
                 if now>=until:break
                 delay=min(20,until-now,end-now)
                 on_wait({'status':'WAITING_FOR_PROVIDER','category':exc.category,

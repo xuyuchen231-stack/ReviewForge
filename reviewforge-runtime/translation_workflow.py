@@ -256,6 +256,7 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
   return any(not state['requests'].get(k,{}).get('applied') and (directory/'responses'/(k+'.json')).exists() for k in state['units'][i].get(counter,[]))
  def applied(key):state['requests'][key]['applied']=True
 
+ transport_recovery=recovery
  def send(system,payload,role,ids,recovery=False):
   if deadline is not None and time.time()>=deadline:raise ValueError('Existing deadline reached')
   if state.get('source_transition'):payload=dict(payload,source_revision_binding=state['binding'])
@@ -264,15 +265,20 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
    r=json.loads(cache.read_text(encoding='utf-8'))
    if r.get('binding')!=key or r.get('finish_reason')=='length':raise ValueError('Invalid/truncated response cache')
    return r['text'],key
-  if key in state['requests']:raise ValueError('Reserved request has no saved response; no blind resend')
-  counter=('recovery_' if recovery else '')+('drafts' if role=='writer' else 'reviews')
-  for i in ids:state['units'][i].setdefault(counter,[])
-  if any(budget_used(state['units'][i],role)>=2 for i in ids):raise ValueError('Cumulative validation attempt cap reached')
-  epoch=time.time()
-  atomic_json(directory/'requests'/(key+'.json'),{'binding':key,'system':system,'payload':payload,'role':role,'ids':ids,'epoch':epoch})
-  state['requests'][key]={'role':role,'ids':ids,'status':'RESERVED','applied':False,'epoch':epoch}
-  for i in ids:state['units'][i][counter].append(key)
-  save()
+  if key in state['requests']:
+   from translation_transport_recovery import validate_reserved_transport
+   receipt=validate_reserved_transport(directory,state,key,system,payload,role,ids,transport_recovery)
+   if not receipt:raise ValueError('Reserved request has no saved response; no blind resend')
+   state['requests'][key].setdefault('transport_continuations',[]).append({'epoch':time.time(),**receipt});save()
+  else:
+   counter=('recovery_' if recovery else '')+('drafts' if role=='writer' else 'reviews')
+   for i in ids:state['units'][i].setdefault(counter,[])
+   if any(budget_used(state['units'][i],role)>=2 for i in ids):raise ValueError('Cumulative validation attempt cap reached')
+   epoch=time.time()
+   atomic_json(directory/'requests'/(key+'.json'),{'binding':key,'system':system,'payload':payload,'role':role,'ids':ids,'epoch':epoch})
+   state['requests'][key]={'role':role,'ids':ids,'status':'RESERVED','applied':False,'epoch':epoch}
+   for i in ids:state['units'][i][counter].append(key)
+   save()
   result=call(system,payload,role)
   if isinstance(result,dict):text=result['text'];finish=result.get('finish_reason')
   else:text=result;finish=None

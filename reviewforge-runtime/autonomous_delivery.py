@@ -9,8 +9,16 @@ from reviewforge import atomic_json
 
 def quarantine_stale_outputs(run):
     run=Path(run);out=run/'output'
+    from delivery_checks import build_is_current
+    import json
+    current_english=False
+    try:
+        saved=json.loads((out/'reports/review_en_build.json').read_text(encoding='utf-8'))
+        current_english=isinstance(saved,dict) and build_is_current(out,'review_en',saved)
+    except (OSError,ValueError,TypeError):pass
     archived=[];archive=run/'stale_outputs'/uuid.uuid4().hex
     for path in [out/'review_zh.tex',out/'output/review_en.pdf',out/'output/review_zh.pdf',out/'translation_provenance.json',out/'reports/review_en_build.json',out/'reports/review_zh_build.json']:
+        if current_english and path in (out/'output/review_en.pdf',out/'reports/review_en_build.json'):continue
         if path.exists():
             archive.mkdir(parents=True,exist_ok=True);target=archive/path.name
             path.replace(target);archived.append(str(target.relative_to(run)))
@@ -111,7 +119,7 @@ def deliver_outputs(run,state,report,chat,translate=True,allow_refinement=True,s
                 return report
         atomic_json(out/'scientific_quality.json',report['scientific_quality'])
         def build_current():
-            return compile_tex(out,'review_en',timeout_seconds=int(max(1,min(600,effective_deadline(state)-time.time()-15))))
+            return compile_tex(out,'review_en',reuse=True,timeout_seconds=int(max(1,min(600,effective_deadline(state)-time.time()-15))))
         report['review_en_build']=build_current()
         build=report['review_en_build'];layout=build.get('layout',{});adjustments=[]
         eligible=build.get('status')=='PASS' and not layout.get('unresolved') and not layout.get('missing_glyphs') and re.search(r'\\documentclass\s*\[[^]]*\btwocolumn\b[^]]*\]',source)

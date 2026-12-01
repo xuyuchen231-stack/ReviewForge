@@ -377,9 +377,9 @@ def checkpoint_call(api,state,path,system,payload,role,existing_reservation_sequ
     def provider_wait(record):
         state['provider_wait']={**record,'request_binding':retry_binding,'phase':state.get('phase'),'role':role}
         atomic_json(path,state)
-        print('Provider rate limit; respecting saved cooldown before the same request.',flush=True)
+        print('Provider cooldown; respecting saved wait before the same request.',flush=True)
     from provider_wait import call_with_provider_wait
-    try:result=call_with_provider_wait(send_once,deadline=budget,on_wait=provider_wait,retry_state=retry_state,retry_ready=getattr(api,'allowed_rate_retry_ready',None),max_rate_limit_dispatches=24 if transport_root is not None else 3)
+    try:result=call_with_provider_wait(send_once,deadline=budget,on_wait=provider_wait,retry_state=retry_state,retry_ready=getattr(api,'allowed_rate_retry_ready',None),max_rate_limit_dispatches=24 if transport_root is not None else 3,allow_network_wait=transport_root is not None and state.get('phase')=='delivery' and 'translation_request' in payload)
     except ProviderCooldown as exc:
         from strict_resume import mark_cooldown_dispatch
         # A later zero-send cooldown cannot refund an earlier real send, and
