@@ -87,5 +87,18 @@ class TranslationTransportRecoveryTests(unittest.TestCase):
             sleep=lambda delay: now.__setitem__(0, now[0] + delay)), 'ok')
         self.assertEqual(calls, [100, 125]); self.assertEqual(state['rate_limit_dispatches'], 2)
 
+    def test_account_admission_wait_retains_original_dispatch_budget(self):
+        from provider_errors import ProviderCooldown
+        from provider_wait import call_with_provider_wait
+        now = [100.0]; calls = []; state = {'rate_limit_dispatches': 2}
+        def operation():
+            calls.append(now[0])
+            if len(calls) == 1: raise ProviderCooldown(110, category='account', dispatch_count=0)
+            return 'ok'
+        self.assertEqual(call_with_provider_wait(operation, deadline=200, on_wait=lambda row: None,
+            retry_state=state, allow_network_wait=True, clock=lambda: now[0],
+            sleep=lambda delay: now.__setitem__(0, now[0] + delay)), 'ok')
+        self.assertEqual(calls, [100, 110]); self.assertEqual(state['rate_limit_dispatches'], 2)
+
 
 if __name__ == '__main__': unittest.main()

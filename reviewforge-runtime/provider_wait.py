@@ -1,4 +1,4 @@
-"""Bounded same-process retries for trusted provider rate-limit evidence only."""
+"""Bounded same-process waits for typed, explicitly admitted provider cooldowns."""
 import math,time
 from provider_errors import ProviderCooldown,ProviderRetryLimit
 
@@ -81,7 +81,7 @@ def call_with_provider_wait(operation, *, deadline, on_wait, retry_state=None,
             if deferred_admitted or physical_mode:retry_state['success_at_count']=count
             return result
         except ProviderCooldown as exc:
-            network_wait=(allow_network_wait and exc.category=='network' and exc.subtype is None and exc.dispatch_count==0)
+            network_wait=(allow_network_wait and exc.category in ('network','account') and exc.subtype is None and exc.dispatch_count==0)
             if exc.subtype!='rate_limit' and not network_wait:raise
             if network_wait:retry_state['network_cooldown_waits']=retry_state.get('network_cooldown_waits',0)+1
             count=retry_state.get('rate_limit_dispatches',0)
