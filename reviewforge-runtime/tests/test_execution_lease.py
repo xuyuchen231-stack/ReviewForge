@@ -131,4 +131,35 @@ class ExecutionLeaseTests(unittest.TestCase):
             with patch.dict('sys.modules',{'scoped_coherence_delta':SimpleNamespace(validate_delta_admission=lambda *args:True)}):
                 with self.assertRaisesRegex(ValueError,'previously accepted'):verify_continuation(ws,run,state,auth_path)
 
+    def test_explicit_until_complete_lease_preserves_old_clocks_and_budgets(self):
+        import math
+        with tempfile.TemporaryDirectory() as tmp:
+            ws,run,state,key,policy,auth_path,audit,auth=self.fixture(Path(tmp))
+            auth.update(version=2,window_mode='until_complete',explicit_user_no_time_limit=True,
+                        deadline_epoch=None,work_deadline_epoch=None)
+            write(auth_path,auth);old=copy.deepcopy(state)
+            try:recovery=StrictResume(ws,policy,continuation=auth_path)
+            except ValueError:self.fail('Explicit user removal of time limit was rejected')
+            self.assertTrue(math.isinf(effective_deadline(recovery.state)))
+            self.assertTrue(math.isinf(effective_deadline(recovery.state,work=True)))
+            for name in ('deadline','work_deadline','session_started','started','calls','requests_attempted'):
+                self.assertEqual(recovery.state[name],old[name])
+            self.assertEqual(recovery.state['strict_resume_budget']['units'],old['strict_resume_budget']['units'])
+            self.assertEqual(recovery.state['strict_resume_budget']['reservations'],old['strict_resume_budget']['reservations'])
+            self.assertIsNone(recovery.state['active_execution_lease']['deadline_epoch'])
+
+    def test_unbounded_lease_requires_explicit_user_no_time_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws,run,state,key,policy,auth_path,audit,auth=self.fixture(Path(tmp))
+            auth.update(version=2,window_mode='until_complete',deadline_epoch=None,work_deadline_epoch=None)
+            write(auth_path,auth)
+            with self.assertRaises(ValueError):verify_continuation(ws,run,state,auth_path)
+
+    def test_until_complete_does_not_accept_mixed_finite_deadlines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws,run,state,key,policy,auth_path,audit,auth=self.fixture(Path(tmp))
+            auth.update(version=2,window_mode='until_complete',explicit_user_no_time_limit=True)
+            write(auth_path,auth)
+            with self.assertRaises(ValueError):verify_continuation(ws,run,state,auth_path)
+
 if __name__=='__main__':unittest.main()

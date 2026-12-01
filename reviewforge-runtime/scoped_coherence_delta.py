@@ -404,7 +404,7 @@ def _build_result(run, prepared, response, verdict, finish_reason=None):
     return result
 
 
-def _validate_prepared(run, state, prepared, new_files=None):
+def _validate_prepared(run, state, prepared, new_files=None, continuation=None):
     from synthesis_pipeline import units, contract_digest, matrix_for_unit, unit_evidence, citekeys, review_passage_options
     from coherence_commit import _source_binding
     from coherence_delta_context import virtual_body_context
@@ -492,8 +492,23 @@ def _validate_prepared(run, state, prepared, new_files=None):
     if expected != manifest['contract_sha256'] or prepared['unit3_resolution'] != _unit3_evidence(run, prepared['unit3_prepared'], manifest['original_caches']):
         raise ValueError('Scoped conclusion contract or actual figure withdrawal changed')
     if state is not None:
+        guard = prepared['state_guard']
+        if (continuation is not None or state.get('active_execution_lease') != guard.get('active_execution_lease') or
+                state.get('execution_lease_history') != guard.get('execution_lease_history')):
+            if continuation is None:
+                raise ValueError('Changed execution lease requires its exact explicit continuation authorization')
+            from execution_lease import verify_continuation
+            verified = verify_continuation(run.parents[1], run, state, continuation)
+            old_history = guard.get('execution_lease_history', [])
+            history = state.get('execution_lease_history', [])
+            if (history[:len(old_history)] != old_history or
+                    state.get('active_execution_lease', {}).get('manifest_sha256') != verified['manifest_sha256']):
+                raise ValueError('New execution lease is not an append-only explicitly verified continuation')
+            guard = copy.deepcopy(guard)
+            guard['active_execution_lease'] = copy.deepcopy(state.get('active_execution_lease'))
+            guard['execution_lease_history'] = copy.deepcopy(history)
         for key in ('unit_003', 'unit_011'):
-            _guard_state(state, prepared['state_guard'], key,
+            _guard_state(state, guard, key,
                          {'status': 'completed', 'open_major_issues': [], 'last_result': 'model_review_passed'})
         if state.get('coherence_revalidation') != manifest['coherence_marker'] or state.get('coherence_rounds') != 2:
             raise ValueError('Scoped delta cannot replace the original marker or allocate a round')
@@ -533,11 +548,11 @@ def review_scoped_delta(run, state, api, prepared):
     return result
 
 
-def recover_actual_delta_result(run, state, prepared):
+def recover_actual_delta_result(run, state, prepared, continuation=None):
     """Recover an already durable raw response/state; never repeat the review."""
     from reviewforge import extract_json
     run = Path(run).resolve()
-    _validate_prepared(run, state, prepared)
+    _validate_prepared(run, state, prepared, continuation=continuation)
     directory = _dir(run, prepared)
     attempt_path = directory / 'attempt.json'
     if not attempt_path.is_file(): raise ValueError('No bound original scoped review attempt')
@@ -557,6 +572,148 @@ def recover_actual_delta_result(run, state, prepared):
     if result_path.exists() and _read(result_path) != result: raise ValueError('Actual scoped result already has different durable content')
     if not result_path.exists(): atomic_json(result_path, result)
     if result['status'] != 'ACTUAL_SCOPED_DELTA_PASS': raise ValueError('Recovered actual scoped review did not pass')
+    return result
+
+
+def verify_pending_delta_retry(run, state, prepared, transport_journal, continuation=None):
+    """Prove one unfinished review has only closed known HTTP429 transports.
+
+    This grants no new model review, reservation or physical allowance. It only
+    identifies the existing reservation whose original request may continue.
+    """
+    run = Path(run).resolve()
+    _validate_prepared(run, state, prepared, continuation=continuation)
+    baseline = prepared['state_guard']
+    prepared_source = Path(prepared['manifest']['proposal']['path']).resolve().with_name('native_delta_prepared.json')
+    if not prepared_source.is_relative_to(run.parents[2]) or _read(prepared_source) != prepared:
+        raise ValueError('Pending review must reuse its exact immutable saved original preparation')
+    request_binding = _request_binding(prepared)
+    directory = _dir(run, prepared)
+    if (directory / 'result.json').exists(): raise ValueError('A durable actual delta result must not be dispatched again')
+    attempt = _read(directory / 'attempt.json')
+    old_reservations = baseline['strict_resume_budget']['reservations']
+    if (attempt.get('binding_sha256') != prepared['binding_sha256'] or attempt.get('request_binding') != request_binding or
+            attempt.get('requests_attempted_before') != baseline.get('requests_attempted') or
+            attempt.get('review_reservations_before') != len(old_reservations) or
+            state.get('last_request_binding') != request_binding or state.get('last_request_role') != 'reviewer' or
+            state.get('active_unit') != 'unit_011' or state.get('calls') != baseline.get('calls') or
+            Path(state.get('last_response_file', '')) != Path(baseline.get('last_response_file', ''))):
+        raise ValueError('Scoped retry is not the exact original unfinished reviewer callback')
+    actual_files = {str(path.relative_to(run)): _file_sha(path) for path in (run / 'api_responses').glob('*') if path.is_file()}
+    original_files = {row['path']: row['sha256'] for row in prepared['manifest']['raw_responses']}
+    if {str(Path(k)): v for k, v in actual_files.items()} != {str(Path(k)): v for k, v in original_files.items()}:
+        raise ValueError('A response already exists or original raw response evidence changed')
+    reservations = state['strict_resume_budget']['reservations']
+    if reservations[:len(old_reservations)] != old_reservations or len(reservations) != len(old_reservations) + 1:
+        raise ValueError('Pending scoped review must retain exactly its one original reservation')
+    reservation = reservations[-1]
+    if (set(reservation) != {'unit_id', 'role', 'reserved_epoch', 'sequence'} or
+            reservation.get('unit_id') != 'unit_011' or reservation.get('role') != 'reviewer' or
+            reservation.get('sequence') != len(old_reservations) + 1 or
+            type(reservation.get('reserved_epoch')) not in (int, float)):
+        raise ValueError('Original dispatched reviewer reservation was rewritten or refunded')
+    journal = Path(transport_journal).resolve()
+    if journal != run.parents[2] / 'logs/physical_requests/requests.jsonl':
+        raise ValueError('Scoped retry must use this run campaign actual physical journal')
+    raw = journal.read_bytes()
+    if not raw or raw[-1:] != b'\n': raise ValueError('Physical request journal has an incomplete append')
+    rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    if any(not isinstance(row, dict) for row in rows): raise ValueError('Invalid physical request journal record')
+    matching = [row for row in rows if row.get('binding') == request_binding]
+    if not matching or any(row.get('scope') not in ('logical', 'transport') for row in matching):
+        raise ValueError('Pending review has an unknown or altered transport accounting scope')
+    physical, logical = [], []
+    for scope, target in [('transport', physical), ('logical', logical)]:
+        selected = [row for row in matching if row['scope'] == scope]
+        ids = {row.get('request_id') for row in selected}
+        if not ids or None in ids: raise ValueError('Missing scoped request journal identities')
+        for request_id in ids:
+            group = [row for row in selected if row['request_id'] == request_id]
+            if (len(group) != 2 or group[0].get('status') != 'STARTED' or group[0].get('role') != 'reviewer' or
+                    group[1].get('role') != 'reviewer' or group[0].get('started_epoch') != group[1].get('started_epoch')):
+                raise ValueError('Pending review has an open, duplicated or mismatched request')
+            first, last = group
+            if scope == 'transport':
+                if (last.get('status') != 'REFUSED' or last.get('error_type') != 'HTTP 429' or
+                        last.get('charge_unknown') is not False or last.get('usage') != {}):
+                    raise ValueError('Only closed known HTTP429 transports permit original review continuation')
+            elif last.get('status') != 'FAILED' or last.get('error_type') != 'ProviderCooldown' or last.get('usage') != {}:
+                raise ValueError('Logical scoped callback has returned or an unknown terminal failure')
+            target.append(first)
+    logical.sort(key=lambda row: row['started_epoch'])
+    if not 0 <= logical[0]['started_epoch'] - reservation['reserved_epoch'] < .1:
+        raise ValueError('Retained reviewer reservation is not the actual original request start')
+    for index, first in enumerate(logical):
+        end = logical[index + 1]['started_epoch'] if index + 1 < len(logical) else float('inf')
+        if not any(first['started_epoch'] <= row['started_epoch'] < end for row in physical):
+            raise ValueError('Logical scoped refusal has no actual transport evidence')
+    physical_path = journal.parent / 'transport_attempts' / (request_binding + '.json')
+    budget = _read(physical_path)
+    if (type(budget.get('total')) is not int or type(budget.get('chargeable_or_unknown')) is not int or
+            budget['total'] != len(physical) or not 0 < budget['total'] < 24 or budget['chargeable_or_unknown'] != 0 or
+            state.get('requests_attempted') != baseline.get('requests_attempted', 0) + len(logical) or
+            state.get('provider_wait_attempts', {}).get(request_binding, {}).get('rate_limit_dispatches') != len(physical)):
+        raise ValueError('Original physical/refusal counters disagree or original total-send cap is exhausted')
+    proof = {'binding_sha256': prepared['binding_sha256'], 'request_binding': request_binding,
+            'prepared_source': {'path': str(prepared_source), 'sha256': _file_sha(prepared_source)},
+            'reservation_sequence': reservation['sequence'], 'reservation_sha256': _canonical(reservation),
+            'known_http_429_transports': len(physical), 'logical_refusals': len(logical),
+            'refusal_ids': sorted(row['request_id'] for row in physical),
+            'journal': {'path': str(journal), 'prefix_bytes': len(raw), 'prefix_sha256': hashlib.sha256(raw).hexdigest()},
+            'physical_budget': {'path': str(physical_path), 'sha256': _file_sha(physical_path), 'total': budget['total'], 'max_total': 24}}
+    if continuation is not None:
+        auth = Path(continuation).resolve()
+        proof['continuation_authorization'] = {'path': str(auth), 'sha256': _file_sha(auth)}
+    return proof
+
+
+def validate_checkpoint_reservation_reuse(run, state, system, compacted_payload, role, retry_binding, sequence, proof):
+    """Revalidate the exact source/journal proof at the HTTP checkpoint boundary."""
+    from autonomous_review import compact_evidence_payload
+    from model_input import compact_study_tables
+    run = Path(run).resolve()
+    source = Path(proof['prepared_source']['path']).resolve()
+    if not source.is_relative_to(run.parents[2]) or _file_sha(source) != proof['prepared_source']['sha256']:
+        raise ValueError('Original pending review preparation bytes changed')
+    prepared = _read(source)
+    if (system != SYSTEM or system != prepared['system'] or role != 'reviewer' or
+            sequence != proof['reservation_sequence'] or retry_binding != proof['request_binding'] or
+            compacted_payload != compact_study_tables(compact_evidence_payload(prepared['payload']))):
+        raise ValueError('Reservation reuse does not match the exact original scientific request')
+    continuation = None
+    if proof.get('continuation_authorization'):
+        auth = proof['continuation_authorization']
+        continuation = Path(auth['path']).resolve()
+        if _file_sha(continuation) != auth['sha256']: raise ValueError('Explicit continuation authorization changed')
+    current = verify_pending_delta_retry(run, state, prepared, proof['journal']['path'], continuation=continuation)
+    if current != proof:
+        raise ValueError('Pending scientific reservation or refusal proof changed before dispatch')
+    return True
+
+
+def resume_pending_delta(run, state, api, prepared, transport_journal, continuation=None):
+    """Continue the same refused transmission with its original reservation."""
+    from autonomous_review import checkpoint_call
+    from reviewforge import extract_json
+    run = Path(run).resolve()
+    if state.get('calls') == prepared['state_guard'].get('calls', 0) + 1:
+        return recover_actual_delta_result(run, state, prepared, continuation=continuation)
+    proof = verify_pending_delta_retry(run, state, prepared, transport_journal, continuation=continuation)
+    original_reservation = copy.deepcopy(state['strict_resume_budget']['reservations'][-1])
+    state.update(phase='reviewing', active_unit='unit_011')
+    raw = checkpoint_call(api, state, run / 'autonomous_state.json', SYSTEM, prepared['payload'], role='reviewer',
+                          existing_reservation_sequence=proof['reservation_sequence'], existing_reservation_proof=proof)
+    if state['strict_resume_budget']['reservations'][-1] != original_reservation:
+        raise ValueError('Pending review continuation changed its original dispatched reservation')
+    _review_accounting(state, prepared)
+    _validate_prepared(run, state, prepared, continuation=continuation)
+    verdict = extract_json(raw)
+    validate_response(verdict, prepared)
+    response_path = _path(run, state['last_response_file'])
+    response = {'path': str(response_path.relative_to(run)), 'sha256': _file_sha(response_path)}
+    result = _build_result(run, prepared, response, verdict, state.get('last_finish_reason', getattr(api, 'last_finish_reason', None)))
+    atomic_json(_dir(run, prepared) / 'result.json', result)
+    if result['status'] != 'ACTUAL_SCOPED_DELTA_PASS': raise ValueError('Actual resumed scoped review retained a scientific finding')
     return result
 
 
@@ -661,7 +818,7 @@ def _atomic_bytes(path, data):
 def _journal(run, prepared): return _dir(run, prepared) / 'commit.json'
 
 
-def _check_journal(run, state, journal):
+def _check_journal(run, state, journal, continuation=None):
     prepared = journal['prepared']
     if journal.get('version') != 1 or journal.get('status') not in ('pending', 'committed'):
         raise ValueError('Invalid scoped delta transaction journal')
@@ -669,7 +826,13 @@ def _check_journal(run, state, journal):
     if _canonical(payload) != journal.get('payload_sha256'): raise ValueError('Delta transaction journal changed')
     proof = validate_saved_delta(run, journal['result_entry'])
     files = _new_files(run, prepared, proof, journal['result_entry'])
-    _validate_prepared(run, state, prepared, files)
+    authorization = journal.get('continuation_authorization')
+    if authorization is not None:
+        recorded = Path(authorization['path']).resolve()
+        if _file_sha(recorded) != authorization['sha256'] or (continuation is not None and Path(continuation).resolve() != recorded):
+            raise ValueError('Delta commit continuation authorization changed')
+        continuation = recorded
+    _validate_prepared(run, state, prepared, files, continuation=continuation)
     if set(files) != {r['path'] for r in journal['files']}: raise ValueError('Delta transaction inventory changed')
     for row in journal['files']:
         if _bytes(row['new_base64']) != files[row['path']]: raise ValueError('Delta journal contains an unvalidated native write')
@@ -698,14 +861,14 @@ def _verify_native_snapshot(run):
         raise ValueError('Actual native manuscript differs from the effective coherence aggregate')
 
 
-def recover_delta(run, state, manifest):
+def recover_delta(run, state, manifest, continuation=None):
     """Finish a validated pending delta commit without another model request."""
     run = Path(run).resolve()
     binding = _canonical(manifest) if isinstance(manifest, dict) else str(manifest)
     path = run / 'reports/coherence_delta' / binding / 'commit.json'
     if not path.exists(): return False
     journal = _read(path)
-    proof = _check_journal(run, state, journal)
+    proof = _check_journal(run, state, journal, continuation=continuation)
     pre = _path(run, journal['pre_delta_path'])
     if not pre.exists(): _atomic_bytes(pre, _bytes(journal['original_report_base64']))
     for row in journal['files']:
@@ -724,7 +887,7 @@ def recover_delta(run, state, manifest):
     return True
 
 
-def prepare_and_apply_delta(run, state, prepared, result):
+def prepare_and_apply_delta(run, state, prepared, result, continuation=None):
     """Journal actual multiunit clearance before changing any native acceptance."""
     run = Path(run).resolve()
     result_path = _dir(run, prepared) / 'result.json'
@@ -732,8 +895,8 @@ def prepare_and_apply_delta(run, state, prepared, result):
     result_entry = {'path': str(result_path.relative_to(run)), 'sha256': _file_sha(result_path)}
     proof = validate_saved_delta(run, result_entry)
     path = _journal(run, prepared)
-    if path.exists(): recover_delta(run, state, prepared['manifest']); return
-    _validate_prepared(run, state, prepared)
+    if path.exists(): recover_delta(run, state, prepared['manifest'], continuation=continuation); return
+    _validate_prepared(run, state, prepared, continuation=continuation)
     files = _new_files(run, prepared, proof, result_entry)
     sidecar = run / 'reports/coherence_delta_context.json'
     if sidecar.exists() and sidecar.read_bytes() != files[str(Path('reports/coherence_delta_context.json'))]:
@@ -747,10 +910,13 @@ def prepare_and_apply_delta(run, state, prepared, result):
     journal = {'version': 1, 'status': 'pending', 'prepared': prepared, 'result_entry': result_entry, 'files': rows,
                'pre_delta_path': str((_dir(run, prepared) / 'coherence_02_pre_delta.json').relative_to(run)),
                'original_report_base64': _b64(report_path)}
+    if continuation is not None:
+        auth_path = Path(continuation).resolve()
+        journal['continuation_authorization'] = {'path': str(auth_path), 'sha256': _file_sha(auth_path)}
     journal['payload_sha256'] = _canonical({k: v for k, v in journal.items() if k != 'status'})
-    _check_journal(run, state, journal)
+    _check_journal(run, state, journal, continuation=continuation)
     atomic_json(path, journal)
-    recover_delta(run, state, prepared['manifest'])
+    recover_delta(run, state, prepared['manifest'], continuation=continuation)
 
 
 def verify_effective_coherence(run, report):

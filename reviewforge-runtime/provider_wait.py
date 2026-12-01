@@ -13,6 +13,8 @@ def call_with_provider_wait(operation, *, deadline, on_wait, retry_state=None,
     clock=time.time if clock is None else clock
     retry_state={} if retry_state is None else retry_state
     def budget():return deadline() if callable(deadline) else deadline
+    def reported_budget():
+        value=budget();return value if math.isfinite(value) else None
     while True:
         count=retry_state.get('rate_limit_dispatches',0)
         deferred_admitted=False
@@ -46,7 +48,7 @@ def call_with_provider_wait(operation, *, deadline, on_wait, retry_state=None,
                     delay=min(20,until-now,end-now)
                     on_wait({'status':'WAITING_FOR_PROVIDER','category':'account','subtype':'rate_limit',
                              'dispatch_count':0,'rate_limit_dispatches':count,
-                             'retry_not_before_epoch':until,'original_budget_deadline':budget(),
+                             'retry_not_before_epoch':until,'original_budget_deadline':reported_budget(),
                              'observed_at_epoch':now,'wait_seconds':delay,
                              'grant_binding':grant['grant_binding']})
                     sleep(delay)
@@ -56,7 +58,7 @@ def call_with_provider_wait(operation, *, deadline, on_wait, retry_state=None,
                 grant['used_at_epoch']=clock()
                 on_wait({'status':'RECOVERY_ADMITTED','category':'account','subtype':'rate_limit',
                          'dispatch_count':0,'rate_limit_dispatches':count,
-                         'retry_not_before_epoch':until,'original_budget_deadline':budget(),
+                         'retry_not_before_epoch':until,'original_budget_deadline':reported_budget(),
                          'observed_at_epoch':clock(),'wait_seconds':0,
                          'grant_binding':grant['grant_binding']})
                 deferred_admitted=True
@@ -70,7 +72,7 @@ def call_with_provider_wait(operation, *, deadline, on_wait, retry_state=None,
                 delay=min(20,until-now,end-now)
                 on_wait({'status':'WAITING_FOR_PROVIDER','category':'account','subtype':'rate_limit',
                          'dispatch_count':0,'rate_limit_dispatches':count,'retry_not_before_epoch':until,
-                         'original_budget_deadline':budget(),'observed_at_epoch':now,'wait_seconds':delay,
+                         'original_budget_deadline':reported_budget(),'observed_at_epoch':now,'wait_seconds':delay,
                          'grant_binding':grant['grant_binding']})
                 sleep(delay)
         if physical_mode and clock()>=budget()-2:raise ProviderCooldown(until,dispatch_count=0,category='account',subtype='rate_limit')
@@ -106,7 +108,7 @@ def call_with_provider_wait(operation, *, deadline, on_wait, retry_state=None,
                          'subtype':exc.subtype,'dispatch_count':exc.dispatch_count,
                          'rate_limit_dispatches':count,
                          'retry_not_before_epoch':exc.retry_not_before_epoch,
-                         'original_budget_deadline':budget(),
+                         'original_budget_deadline':reported_budget(),
                          'observed_at_epoch':now,'wait_seconds':delay})
                 sleep(delay)
             if clock()>=budget()-2:raise

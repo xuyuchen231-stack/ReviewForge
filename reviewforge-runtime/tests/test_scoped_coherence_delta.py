@@ -12,6 +12,100 @@ from synthesis_pipeline import CRITERIA, review_passage_options
 
 
 class ScopedDeltaTests(unittest.TestCase):
+    def pending_fixture(self, folder):
+        run = Path(folder) / 'job/manuscript/autonomous_runs/run'
+        run.mkdir(parents=True)
+        binding = 'b' * 64
+        old_raw = run / 'api_responses/000085.txt'
+        old_raw.parent.mkdir()
+        old_raw.write_text('old unrelated actual global response', encoding='utf-8')
+        baseline = {'calls': 70, 'requests_attempted': 85, 'last_response_file': 'api_responses/000085.txt',
+                    'strict_resume_budget': {'reservations': [{'sequence': n} for n in range(1, 26)]}}
+        proposal = run.parents[2] / 'proposal/exact_replacements.json'
+        prepared = {'binding_sha256': 'bound', 'state_guard': baseline, 'system': delta.SYSTEM,
+                    'payload': {'candidate': 'same exact candidate'},
+                    'manifest': {'proposal': {'path': str(proposal)},
+                                 'raw_responses': [{'path': 'api_responses/000085.txt', 'sha256': delta._file_sha(old_raw)}]}}
+        atomic_json(proposal.with_name('native_delta_prepared.json'), prepared)
+        state = copy.deepcopy(baseline)
+        state.update(requests_attempted=88, last_request_binding=binding, last_request_role='reviewer', active_unit='unit_011',
+                     provider_wait_attempts={binding: {'rate_limit_dispatches': 3}})
+        reservation = {'sequence': 26, 'unit_id': 'unit_011', 'role': 'reviewer', 'reserved_epoch': 100.0}
+        state['strict_resume_budget']['reservations'].append(reservation)
+        atomic_json(delta._dir(run, prepared) / 'attempt.json', {'binding_sha256': 'bound', 'request_binding': binding,
+                    'requests_attempted_before': 85, 'review_reservations_before': 25})
+        journal = run.parents[2] / 'logs/physical_requests/requests.jsonl'
+        journal.parent.mkdir(parents=True)
+        rows = []
+        for number in range(3):
+            logical = {'request_id': 'logical_' + str(number), 'binding': binding, 'role': 'reviewer', 'scope': 'logical', 'started_epoch': 100.02 + number}
+            physical = {'request_id': 'physical_' + str(number), 'binding': binding, 'role': 'reviewer', 'scope': 'transport', 'started_epoch': 100.03 + number}
+            rows += [{**logical, 'status': 'STARTED'}, {**physical, 'status': 'STARTED'},
+                     {**physical, 'status': 'REFUSED', 'error_type': 'HTTP 429', 'charge_unknown': False, 'usage': {}},
+                     {**logical, 'status': 'FAILED', 'error_type': 'ProviderCooldown', 'charge_unknown': True, 'usage': {}}]
+        journal.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+        atomic_json(journal.parent / 'transport_attempts' / (binding + '.json'), {'total': 3, 'chargeable_or_unknown': 0})
+        return run, state, prepared, journal, rows, binding
+
+    def test_pending_known_429_proof_retains_the_one_original_reservation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run, state, prepared, journal, rows, binding = self.pending_fixture(folder)
+            before = copy.deepcopy(state)
+            with patch.object(delta, '_validate_prepared'), patch.object(delta, '_request_binding', return_value=binding):
+                proof = delta.verify_pending_delta_retry(run, state, prepared, journal)
+            self.assertEqual(proof['reservation_sequence'], 26)
+            self.assertEqual(proof['known_http_429_transports'], 3)
+            self.assertEqual(proof['reservation_sha256'], delta._canonical(state['strict_resume_budget']['reservations'][-1]))
+            self.assertEqual(state, before)
+
+    def test_pending_retry_blocks_returned_unknown_open_new_response_or_second_reservation(self):
+        for change in ('returned', 'unknown', 'open', 'response', 'reservation', 'calls', 'binding'):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as folder:
+                run, state, prepared, journal, rows, binding = self.pending_fixture(folder)
+                if change == 'returned': rows[2].update(status='RETURNED')
+                if change == 'unknown': rows[2].update(charge_unknown=True)
+                if change == 'open': rows.pop(2)
+                if change == 'response': (run / 'api_responses/000089.txt').write_text('already returned', encoding='utf-8')
+                if change == 'reservation': state['strict_resume_budget']['reservations'].append({'sequence': 27})
+                if change == 'calls': state['calls'] += 1
+                if change == 'binding': state['last_request_binding'] = 'changed'
+                journal.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+                with patch.object(delta, '_validate_prepared'), patch.object(delta, '_request_binding', return_value=binding), self.assertRaises(ValueError):
+                    delta.verify_pending_delta_retry(run, state, prepared, journal)
+
+    def test_transport_resume_reuses_sequence_26_without_any_second_review_reservation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run, state, prepared, journal, rows, binding = self.pending_fixture(folder)
+            def returned(api, actual_state, path, system, payload, role, existing_reservation_sequence=None, existing_reservation_proof=None):
+                self.assertEqual(existing_reservation_sequence, 26)
+                self.assertEqual(existing_reservation_proof['reservation_sequence'], 26)
+                self.assertEqual(len(actual_state['strict_resume_budget']['reservations']), 26)
+                actual_state['calls'] = 71
+                raw = run / 'api_responses/000089.txt'
+                raw.write_text('{}', encoding='utf-8')
+                actual_state.update(last_response_file=str(raw.relative_to(run)), last_finish_reason='stop')
+                return '{}'
+            prepared['payload'] = {'candidate': 'same exact candidate'}
+            expected = {'status': 'ACTUAL_SCOPED_DELTA_PASS'}
+            with patch.object(delta, '_validate_prepared'), patch.object(delta, '_request_binding', return_value=binding), patch.object(delta, 'validate_response'), patch.object(delta, '_build_result', return_value=expected), patch('autonomous_review.checkpoint_call', side_effect=returned) as checkpoint:
+                self.assertEqual(delta.resume_pending_delta(run, state, object(), prepared, journal), expected)
+            checkpoint.assert_called_once()
+            self.assertEqual(len(state['strict_resume_budget']['reservations']), 26)
+            self.assertEqual(state['calls'], 71)
+
+    def test_checkpoint_boundary_revalidates_proof_and_exact_original_payload(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run, state, prepared, journal, rows, binding = self.pending_fixture(folder)
+            with patch.object(delta, '_validate_prepared'), patch.object(delta, '_request_binding', return_value=binding):
+                proof = delta.verify_pending_delta_retry(run, state, prepared, journal)
+                self.assertTrue(delta.validate_checkpoint_reservation_reuse(run, state, delta.SYSTEM, prepared['payload'], 'reviewer', binding, 26, proof))
+                with self.assertRaises(ValueError):
+                    delta.validate_checkpoint_reservation_reuse(run, state, delta.SYSTEM, {'candidate': 'different'}, 'reviewer', binding, 26, proof)
+                rows[2].update(status='RETURNED')
+                journal.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
+                with self.assertRaises(ValueError):
+                    delta.validate_checkpoint_reservation_reuse(run, state, delta.SYSTEM, prepared['payload'], 'reviewer', binding, 26, proof)
+
     def prepared(self):
         candidate = '\\section{Conclusions}\nThe studies support supervised control with bounded evidence.'
         abstract = '\\section{Abstract}\nHybrid models support conditional process decisions.'

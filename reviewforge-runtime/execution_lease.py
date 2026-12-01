@@ -19,6 +19,9 @@ def effective_deadline(state,work=False):
     lease=state.get('active_execution_lease')
     if lease:
         key='work_deadline_epoch' if work else 'deadline_epoch'
+        if lease.get('window_mode')=='until_complete':
+            if lease.get(key) is not None:raise ValueError('Unbounded lease contains a finite deadline')
+            return float('inf')
         return float(lease[key])
     return float(state.get('work_deadline',state['deadline']) if work else state['deadline'])
 
@@ -51,11 +54,16 @@ def _observation(base,audit,raw,reservation,proof):
 
 def verify_continuation(workspace,run,state,auth_path):
     base=Path(auth_path).resolve().parent;auth_file=Path(auth_path).resolve();auth=read(auth_file);auth_sha=file_sha(auth_file)
-    if auth.get('version')!=1 or auth.get('authorization')!='explicit_user_continuation':raise ValueError('An explicit user continuation manifest is required')
+    if auth.get('version') not in (1,2) or auth.get('authorization')!='explicit_user_continuation':raise ValueError('An explicit user continuation manifest is required')
     times=[auth.get(k) for k in ('started_epoch','work_deadline_epoch','deadline_epoch')]
-    if any(type(value) not in (int,float) or not math.isfinite(value) for value in times):raise ValueError('Invalid continuation execution window')
     start,work,end=times
-    if not start<work<=end or end-start>4*3600+.001 or not start<=time.time()<end:raise ValueError('Continuation window must be finite, active and at most four hours')
+    if auth.get('version')==2:
+        if (auth.get('window_mode')!='until_complete' or auth.get('explicit_user_no_time_limit') is not True
+                or type(start) not in (int,float) or not math.isfinite(start) or start>time.time()
+                or work is not None or end is not None):raise ValueError('An explicit user no-time-limit authorization is required')
+    else:
+        if any(type(value) not in (int,float) or not math.isfinite(value) for value in times):raise ValueError('Invalid continuation execution window')
+        if not start<work<=end or end-start>4*3600+.001 or not start<=time.time()<end:raise ValueError('Continuation window must be finite, active and at most four hours')
     audit_file=_bound(base,auth['admission_audit']);audit=read(audit_file);parent_file=_bound(base,auth['parent_state']);parent=read(parent_file)
     if file_sha(parent_file)!=audit['state_sha256']:raise ValueError('Parent state is not the audited checkpoint')
     if canonical_sha(parent['strict_resume_budget'])!=auth['strict_budget_sha256']:raise ValueError('Parent model budget binding changed')
@@ -106,6 +114,7 @@ def apply_continuation(run,state,verified):
         if not any(old.get('sequence')==record['sequence'] and old.get('reservation_sha256')==record['reservation_sha256'] for old in observations):observations.append(record)
     lease={'manifest_sha256':auth_sha,'parent_state_sha256':auth['parent_state']['sha256'],'started_epoch':auth['started_epoch'],
            'work_deadline_epoch':auth['work_deadline_epoch'],'deadline_epoch':auth['deadline_epoch'],'original_window_result':'expired_with_unresolved'}
+    if auth.get('version')==2:lease['window_mode']='until_complete'
     history=state.setdefault('execution_lease_history',[])
     if not any(old.get('manifest_sha256')==auth_sha for old in history):history.append(lease)
     state['active_execution_lease']=lease
