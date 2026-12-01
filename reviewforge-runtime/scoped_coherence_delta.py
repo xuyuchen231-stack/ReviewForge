@@ -272,6 +272,16 @@ def _quotes(values, text, label):
 
 def validate_response(verdict, prepared, require_pass=False):
     from synthesis_pipeline import validate_review_response, review_verdict, review_passage_options
+    coverage = verdict.get('coverage_check')
+    if isinstance(coverage, dict) and 'abstract_consistency' in coverage:
+        actual = coverage['abstract_consistency']
+        if not isinstance(actual, dict):
+            raise ValueError('Nested actual Abstract consistency check is invalid')
+        if 'abstract_consistency' in verdict and verdict['abstract_consistency'] != actual:
+            raise ValueError('Conflicting duplicate actual Abstract consistency checks')
+        # Normalize location only. Share this existing record so immutable-ID
+        # materialization remains identical at both locations on repeated gates.
+        verdict['abstract_consistency'] = actual
     candidate = prepared['candidate']
     if (verdict.get('binding_sha256') != prepared['binding_sha256'] or
             verdict.get('candidate_sha256') != prepared['manifest']['candidate_sha256'] or

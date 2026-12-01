@@ -147,6 +147,29 @@ class ScopedDeltaTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 delta.validate_response(broken, prepared, require_pass=True)
 
+    def test_nested_actual_abstract_consistency_is_only_a_field_location_normalization(self):
+        prepared, verdict = self.prepared()
+        actual = verdict.pop('abstract_consistency')
+        verdict['coverage_check']['abstract_consistency'] = copy.deepcopy(actual)
+        self.assertTrue(delta.validate_response(verdict, prepared, require_pass=True))
+        self.assertEqual(verdict['abstract_consistency'], actual)
+        self.assertEqual(verdict['coverage_check']['abstract_consistency'], actual)
+
+    def test_conflicting_duplicate_abstract_checks_are_rejected_without_choosing_a_pass(self):
+        prepared, verdict = self.prepared()
+        verdict['coverage_check']['abstract_consistency'] = {**verdict['abstract_consistency'], 'status': 'fail'}
+        with self.assertRaises(ValueError): delta.validate_response(verdict, prepared)
+
+    def test_nested_actual_negative_remains_negative_and_missing_check_stays_missing(self):
+        prepared, verdict = self.prepared()
+        actual = verdict.pop('abstract_consistency')
+        verdict['coverage_check']['abstract_consistency'] = {**actual, 'status': 'fail'}
+        self.assertTrue(delta.validate_response(verdict, prepared))
+        with self.assertRaises(ValueError): delta.validate_response(verdict, prepared, require_pass=True)
+        verdict.pop('abstract_consistency')
+        verdict['coverage_check'].pop('abstract_consistency')
+        with self.assertRaises(ValueError): delta.validate_response(verdict, prepared)
+
     def test_scientific_negative_is_valid_protocol_but_never_clearance(self):
         prepared, verdict = self.prepared()
         verdict.update(accept=False, resolved_issue_ids=[], resolutions=[])
