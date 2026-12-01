@@ -48,6 +48,41 @@ class AbstractSourceRepairTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 repair.validate_abstract_review(bad, prepared, require_pass=True)
 
+    def test_mixed_resolution_ids_retain_actual_cross_unit_evidence(self):
+        prepared, verdict = self.fixture()
+        conclusion_id=review_passage_options(prepared['conclusion'])[0]['id']
+        candidate_ids=list(verdict['resolutions'][0]['passage_ids'])
+        verdict['resolutions'][0]['passage_ids']=candidate_ids+[conclusion_id]
+        self.assertTrue(repair.validate_abstract_review(verdict,prepared,require_pass=True))
+        resolution=verdict['resolutions'][0]
+        self.assertEqual(resolution['passage_ids'],candidate_ids)
+        self.assertEqual(resolution['conclusion_passage_ids'],[conclusion_id])
+        self.assertEqual(resolution['conclusion_passages'],[review_passage_options(prepared['conclusion'])[0]['passage']])
+        self.assertTrue(repair.validate_abstract_review(verdict,prepared,require_pass=True))
+
+    def test_cross_unit_resolution_rejects_unknown_conflict_and_no_candidate(self):
+        prepared, verdict=self.fixture()
+        conclusion_id=review_passage_options(prepared['conclusion'])[0]['id']
+        for case in ('unknown','all_conclusion','conflict'):
+            bad=copy.deepcopy(verdict)
+            row=bad['resolutions'][0]
+            row['passage_ids']=list(row['passage_ids'])+[conclusion_id]
+            if case=='unknown':row['passage_ids'].append('invented')
+            if case=='all_conclusion':row['passage_ids']=[conclusion_id]
+            if case=='conflict':row['conclusion_passages']=['not the actual conclusion quotation']
+            with self.subTest(case=case),self.assertRaises(ValueError):
+                repair.validate_abstract_review(bad,prepared,require_pass=True)
+
+    def test_resolution_candidate_quote_must_cover_the_actual_correction(self):
+        prepared,verdict=self.fixture()
+        prepared['candidate']='\\section{Abstract}\n'+('Unchanged background statement. '*50)+'\n\n'+prepared['after']+'.'
+        ids=[row['id'] for row in review_passage_options(prepared['candidate'])]
+        self.assertGreater(len(ids),1)
+        for row in verdict['criteria'].values():row['passage_ids']=list(ids)
+        verdict['source_correction_check']['candidate_passage_ids']=list(ids)
+        verdict['resolutions'][0]['passage_ids']=[ids[0]]
+        with self.assertRaises(ValueError):repair.validate_abstract_review(verdict,prepared,require_pass=True)
+
     def test_scientific_negative_never_grants_acceptance(self):
         prepared, verdict = self.fixture()
         verdict.update(accept=False, resolved_issue_ids=[], resolutions=[])

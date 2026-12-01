@@ -34,6 +34,33 @@ No new writer, visit or global review round is authorized; do not force acceptan
 
 def validate_abstract_review(verdict, prepared, require_pass=False):
     from synthesis_pipeline import validate_review_response, review_verdict, review_passage_options
+    candidate_options={row['id']:row['passage'] for row in review_passage_options(prepared['candidate'])}
+    conclusion_options={row['id']:row['passage'] for row in review_passage_options(prepared['conclusion'])}
+    # A resolution may cite both supplied units. Keep its candidate evidence in
+    # the existing schema, retaining separately every actual conclusion quote.
+    # The durable raw response is unchanged; no opinion or evidence is added.
+    for row in verdict.get('resolutions',[]):
+        if not isinstance(row,dict) or 'passage_ids' not in row:continue
+        ids=row['passage_ids']
+        if not isinstance(ids,list) or not ids or any(not isinstance(key,str) or key not in candidate_options and key not in conclusion_options for key in ids):
+            raise ValueError('Resolution selects an unknown supplied passage')
+        if any(key in candidate_options and key in conclusion_options and candidate_options[key]!=conclusion_options[key] for key in ids):
+            raise ValueError('Resolution passage identity is ambiguous across supplied units')
+        candidate_ids=[key for key in ids if key in candidate_options]
+        conclusion_ids=[key for key in ids if key not in candidate_options]
+        if not candidate_ids:raise ValueError('Resolution must retain actual candidate evidence')
+        row['passage_ids']=candidate_ids
+        if conclusion_ids and 'conclusion_passage_ids' in row and row['conclusion_passage_ids']!=conclusion_ids:
+            raise ValueError('Resolution conclusion passage IDs conflict')
+        if conclusion_ids:row['conclusion_passage_ids']=conclusion_ids
+        if 'conclusion_passage_ids' in row:
+            selected=row['conclusion_passage_ids']
+            if not isinstance(selected,list) or not selected or any(not isinstance(key,str) or key not in conclusion_options for key in selected):
+                raise ValueError('Resolution selects an unknown conclusion passage')
+            passages=[conclusion_options[key] for key in selected]
+            if 'conclusion_passages' in row and row['conclusion_passages']!=passages:
+                raise ValueError('Resolution conclusion quotations conflict')
+            row['conclusion_passages']=passages
     if not validate_review_response(verdict, prepared['candidate']):
         raise ValueError('Actual Abstract review does not satisfy the existing five-criterion schema')
     check = verdict.get('source_correction_check', {})
@@ -56,7 +83,10 @@ def validate_abstract_review(verdict, prepared, require_pass=False):
         start = prepared['candidate'].index(prepared['after'])
         grounded = any(min(prepared['candidate'].find(q) + len(q), start + len(prepared['after'])) -
                        max(prepared['candidate'].find(q), start) >= 12 for q in check['candidate_passages'])
-        if not accepted or check['status'] != 'pass' or not grounded:
+        resolution_grounded=any(min(prepared['candidate'].find(q)+len(q),start+len(prepared['after']))-
+            max(prepared['candidate'].find(q),start)>=12 for row in verdict.get('resolutions',[])
+            if row.get('issue_id')==prepared['issue_id'] for q in row.get('passages',[]))
+        if not accepted or check['status'] != 'pass' or not grounded or not resolution_grounded:
             raise ValueError('Actual source attribution finding remains unresolved: ' + ','.join(problems))
     return True
 
