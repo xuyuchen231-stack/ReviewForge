@@ -44,10 +44,11 @@ def deliver_outputs(run,state,report,chat,translate=True,allow_refinement=True,s
                 shutil.copyfile(editorial/name,out/'supplement'/name)
             # Reserve build time. Scientific acceptance remains unchanged by editorial review.
             previous_deadline=state.get('delivery_request_deadline')
-            state['delivery_request_deadline']=min(effective_deadline(state)-120,previous_deadline or float('inf'))
+            refinement_deadline=min(effective_deadline(state)-120,previous_deadline or float('inf'))
+            state['delivery_request_deadline']=None if refinement_deadline==float('inf') else refinement_deadline
             try:
                 with RunLock(editorial/'editorial.lock'):
-                    report['editorial']=refine(source,editorial,chat,deadline=state['delivery_request_deadline'],quality_workspace=run)
+                    report['editorial']=refine(source,editorial,chat,deadline=refinement_deadline,quality_workspace=run)
             except RuntimeError:
                 report['editorial']={'status':'PAUSED','reason':'Editorial workspace busy; existing process retained'}
             finally:
@@ -177,7 +178,7 @@ def deliver_outputs(run,state,report,chat,translate=True,allow_refinement=True,s
     if not translate or effective_deadline(state)-time.time()<=120:return _compact_publication(run,out,report,chat)
     remaining=effective_deadline(state)-time.time();build_reserve=min(600,max(30,remaining*.25))
     translation_deadline=effective_deadline(state)-build_reserve
-    state['delivery_request_deadline']=translation_deadline
+    state['delivery_request_deadline']=None if translation_deadline==float('inf') else translation_deadline
     class API:
         def chat(self,system,user,role='writer'):return chat(system,{'translation_request':user},role)
     english=(out/'review_en.tex').read_text(encoding='utf-8')

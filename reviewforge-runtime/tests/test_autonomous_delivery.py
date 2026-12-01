@@ -108,3 +108,46 @@ class DeliveryTests(unittest.TestCase):
    with patch('reviewforge_v4.compile_tex') as build:
     deliver_outputs(run,state,report,lambda *a:self.fail('No API expected'),True)
    build.assert_not_called();self.assertEqual(report['translation'],'not_run_no_accepted_units')
+
+ def test_until_complete_refinement_checkpoint_is_strict_json_and_callee_is_unbounded(self):
+  import json
+  from autonomous_delivery import deliver_outputs
+  with tempfile.TemporaryDirectory() as t:
+   run=Path(t);out=run/'output';out.mkdir()
+   (out/'review_en.tex').write_text(r'\documentclass[twocolumn]{article}\begin{document}Scientific result.\end{document}',encoding='utf-8')
+   state={'deadline':123,'active_execution_lease':{'window_mode':'until_complete','deadline_epoch':None,'work_deadline_epoch':None}};seen=[]
+   def chat(*args):
+    json.dumps(state,allow_nan=False)
+    seen.append(state['delivery_request_deadline'])
+   def refinement(source,folder,callback,deadline,**kwargs):
+    self.assertEqual(deadline,float('inf'));callback('fixture',{},'writer')
+    return {'status':'PAUSED','versions':{}}
+   with patch.dict('os.environ',{'RF_MANUSCRIPT_REFINEMENT':'1'}),patch('editorial_refinement.refine',side_effect=refinement),patch('reviewforge_v4.compile_tex',return_value={'status':'SKIPPED'}),patch('publication_export.reconcile_pdf_references',side_effect=lambda folder,source,build,*a,**kw:(source,build,{'status':'NOT_APPLICABLE'})):
+    deliver_outputs(run,state,{'accepted_units':1},chat,False)
+   self.assertEqual(seen,[None]);self.assertNotIn('delivery_request_deadline',state)
+   json.dumps(state,allow_nan=False)
+
+ def test_translation_checkpoints_preserve_finite_and_until_complete_deadlines(self):
+  import json
+  from autonomous_delivery import deliver_outputs
+  for unlimited in (False,True):
+   with self.subTest(unlimited=unlimited),tempfile.TemporaryDirectory() as t:
+    run=Path(t);out=run/'output';out.mkdir()
+    source=r'\documentclass[twocolumn]{article}\begin{document}Scientific result.\end{document}'
+    (out/'review_en.tex').write_text(source,encoding='utf-8')
+    state={'deadline':time.time()+1800}
+    if unlimited:state['active_execution_lease']={'window_mode':'until_complete','deadline_epoch':None,'work_deadline_epoch':None}
+    seen=[];deadlines=[]
+    def chat(*args):
+     json.dumps(state,allow_nan=False)
+     seen.append(state['delivery_request_deadline'])
+    def translation(api,english,papers,workspace,deadline,**kwargs):
+     deadlines.append(deadline);api.chat('fixture','fixture')
+     return english
+    report={'accepted_units':1}
+    with patch('reviewforge_v4.generate_chinese_body',side_effect=translation),patch('reviewforge_v4.compile_tex',return_value={'status':'PASS','layout_status':'PASS'}),patch('publication_export.reconcile_pdf_references',side_effect=lambda folder,source,build,*a,**kw:(source,build,{'status':'NOT_APPLICABLE'})):
+     deliver_outputs(run,state,report,chat,True,allow_refinement=False,source_ready=True)
+    self.assertEqual(report['translation'],'generated');self.assertEqual(len(seen),1)
+    if unlimited:self.assertEqual(deadlines,[float('inf')]);self.assertEqual(seen,[None])
+    else:self.assertEqual(seen,deadlines);self.assertLess(deadlines[0],state['deadline']);self.assertGreater(deadlines[0],time.time())
+    self.assertNotIn('delivery_request_deadline',state);json.dumps(state,allow_nan=False)
