@@ -39,7 +39,7 @@ def validate_reserved_transport(directory, state, key, system, payload, role, id
     if role not in ('writer', 'reviewer'): raise ValueError('Invalid translation role')
     for identifier in ids:
         unit = state['units'][identifier]
-        if unit.get('accepted') or key not in unit.get(counter, []) + unit.get('recovery_' + counter, []):
+        if unit.get('accepted') or key not in unit.get(counter, []) + unit.get('recovery_' + counter, []) + unit.get('authorized_' + counter, []):
             raise ValueError('Accepted content or a different translation reservation cannot retry')
     wire = translation_wire_binding(system, payload, role)
     if wire != entry.get('wire_binding'): raise ValueError('Pending wire input changed')

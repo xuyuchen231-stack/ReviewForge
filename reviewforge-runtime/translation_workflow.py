@@ -19,13 +19,13 @@ def budget_used(record,role):
   nonlocal floor
   if not isinstance(data,dict):return
   for k,value in data.items():
-   if k in (name+'s','recovery_'+name+'s',name+'_bindings'):
+   if k in (name+'s','recovery_'+name+'s','authorized_'+name+'s',name+'_bindings'):
     if isinstance(value,list):historical.update(v for v in value if isinstance(v,str))
     elif type(value) is int:floor+=value
    elif k==name+'_binding' and isinstance(value,str):historical.add(value)
    elif isinstance(value,dict):visit(value)
  visit(record.get('historical',{}));current=set();current_floor=0
- for key in (name+'s','recovery_'+name+'s'):
+ for key in (name+'s','recovery_'+name+'s','authorized_'+name+'s'):
   value=record.get(key,[])
   if isinstance(value,list):current.update(value)
   elif type(value) is int:current_floor+=value
