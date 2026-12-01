@@ -584,6 +584,9 @@ def current_accepted_candidate(run,unit,original):
         if not isinstance(record,dict) or not isinstance(plan,dict):return None
         argument=next(u for u in plan['units'] if u['id']==unit['id'])
         expected=contract_digest(plan,matrix_for_unit(run,unit['id']),unit_evidence(run,unit,argument),unit['id'])
+        if is_abstract_heading(unit['heading']) and (Path(run)/'reports/abstract_source_repair.json').exists():
+            from abstract_source_repair import current_abstract_source_clearance
+            if not current_abstract_source_clearance(run,record,body):return None
         contract_matches=record.get('contract_sha256')==expected
         if not contract_matches and is_abstract_heading(unit['heading']):
             from coherence_delta_context import validate_abstract_context

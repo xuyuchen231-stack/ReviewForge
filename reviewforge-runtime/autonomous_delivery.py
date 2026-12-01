@@ -19,6 +19,9 @@ def quarantine_stale_outputs(run):
 def deliver_outputs(run,state,report,chat,translate=True,allow_refinement=True,source_ready=False):
     from reviewforge_v4 import compile_tex,generate_chinese_body
     run=Path(run);out=run/'output';out.mkdir(exist_ok=True)
+    if (run/'reports/abstract_source_repair.json').exists():
+        from abstract_source_repair import require_actual_source_clearance
+        require_actual_source_clearance(run)
     report.setdefault('stale_outputs_quarantined',[]).extend(quarantine_stale_outputs(run))
     report['review_en_build']={'status':'SKIPPED','reason':'No accepted units or insufficient build budget'}
     report['review_zh_build']={'status':'SKIPPED','reason':'No current successful translation'}

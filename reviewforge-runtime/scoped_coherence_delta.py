@@ -395,7 +395,12 @@ def _proof(run, prepared, response, verdict):
              'abstract_consistency': verdict['abstract_consistency'], 'expert_verified': False}
     overrides = {'unit_003': prepared['old_overrides']['unit_003'],
                  'unit_011': {'candidate': prepared['candidate'], 'review_record_sha256': _stable_receipt(proof)}}
-    proof['abstract_context'] = abstract_context_binding(run, overrides)
+    abstract_record = prepared['records'][str(Path('synthesis_candidates/accepted/unit_001.json'))]
+    abstract_text = prepared['records'][str(Path('synthesis_candidates/accepted/unit_001.tex'))]
+    snapshot = {'record': json.loads(_bytes(abstract_record['bytes_base64']).decode('utf-8')),
+                'candidate': _bytes(abstract_text['bytes_base64']).decode('utf-8').replace('\r\n', '\n'),
+                'record_sha256': abstract_record['sha256'], 'text_file_sha256': abstract_text['sha256']}
+    proof['abstract_context'] = abstract_context_binding(run, overrides, abstract_snapshot=snapshot)
     return proof
 
 
@@ -470,7 +475,12 @@ def _validate_prepared(run, state, prepared, new_files=None, continuation=None):
     # Only the canonical aggregate can transition to the validated effective report.
     report_path = _path(run, manifest['original_report']['path'])
     allowed_report = new_files.get(str(report_path.relative_to(run))) if new_files else None
-    if _file_sha(report_path) != manifest['original_report']['sha256'] and (allowed_report is None or report_path.read_bytes() != allowed_report):
+    successors = {}
+    if (run / 'reports/abstract_source_repair.json').exists():
+        from abstract_source_repair import allowed_successor_files
+        successors = allowed_successor_files(run, prepared)
+    report_options = successors.get(report_path.relative_to(run).as_posix(), []) + ([allowed_report] if allowed_report is not None else [])
+    if _file_sha(report_path) != manifest['original_report']['sha256'] and report_path.read_bytes() not in report_options:
         raise ValueError('Original coherence report has an unknown concurrent edit')
     if _file_sha(report_path) != manifest['original_report']['sha256']:
         archive = _dir(run, prepared) / 'coherence_02_pre_delta.json'
@@ -485,11 +495,13 @@ def _validate_prepared(run, state, prepared, new_files=None, continuation=None):
             raise ValueError('Original native record snapshot changed')
         alternatives = [_bytes(old['bytes_base64'])]
         if new_files and relative in new_files: alternatives.append(new_files[relative])
+        alternatives.extend(successors.get(Path(relative).as_posix(), []))
         if path.read_bytes() not in alternatives: raise ValueError('Unknown accepted native record edit')
         working = run / 'synthesis_candidates' / path.name
         working_relative = str(working.relative_to(run))
         alternatives = [_bytes(old['bytes_base64'])]
         if new_files and working_relative in new_files: alternatives.append(new_files[working_relative])
+        alternatives.extend(successors.get(Path(working_relative).as_posix(), []))
         if working.read_bytes() not in alternatives: raise ValueError('Unknown working native record edit')
     # unit3 text/contract never changes, including a partial durable commit.
     old3 = _bytes(prepared['records'][str(Path('synthesis_candidates/accepted/unit_003.json'))]['bytes_base64'])
@@ -856,7 +868,7 @@ def _check_journal(run, state, journal, continuation=None):
     return proof
 
 
-def _verify_native_snapshot(run):
+def _verify_native_snapshot(run, allow_pending_abstract=False):
     from autonomous_review import current_accepted_candidate
     from synthesis_pipeline import units, digest
     from figure_adaptation import adapt_coherence_packets
@@ -864,6 +876,9 @@ def _verify_native_snapshot(run):
     packets = []
     for unit in units(source):
         candidate = current_accepted_candidate(run, unit, source)
+        if candidate is None and allow_pending_abstract and unit['id'] == 'unit_001' and (run/'reports/abstract_source_repair.json').exists():
+            from abstract_source_repair import historical_pending_abstract
+            candidate = historical_pending_abstract(run)
         if candidate is None: raise ValueError('Actual committed native candidate failed source-bound acceptance')
         packets.append({'unit_id': unit['id'], 'heading': unit['heading'], 'text': candidate, 'review_status': 'model_review_passed'})
     actual_snapshot = digest(json.dumps(adapt_coherence_packets(packets, run), sort_keys=True))
@@ -887,7 +902,7 @@ def recover_delta(run, state, manifest, continuation=None):
         old = _bytes(row['old_base64']) if row['old_base64'] is not None else None
         if current not in (old, new): raise ValueError('Unknown concurrent native delta edit')
         if current != new: _atomic_bytes(target, new)
-    _verify_native_snapshot(run)
+    _verify_native_snapshot(run, allow_pending_abstract=True)
     for key in ('unit_003', 'unit_011'):
         state['tasks'][key].update(status='completed', open_major_issues=[], last_result='model_review_passed')
     state['scoped_coherence_delta'] = {'binding_sha256': binding, 'round': 2, 'result_entry': journal['result_entry'], 'status': 'committed'}
@@ -937,7 +952,12 @@ def verify_effective_coherence(run, report):
     entry = {'path': str(result_path.relative_to(run)), 'sha256': _file_sha(result_path)}
     proof = validate_saved_delta(run, entry)
     prepared = _read(result_path)['prepared']
-    if report != _effective_report(run, prepared, proof): raise ValueError('Effective coherence report differs from actual delta proof')
+    if (run/'reports/abstract_source_repair.json').exists() and not report.get('abstract_source_repair'):
+        raise ValueError('Known Abstract source issue must receive its own actual correction review before export')
+    if report.get('abstract_source_repair'):
+        from abstract_source_repair import verify_current_aggregate
+        verify_current_aggregate(run, report)
+    elif report != _effective_report(run, prepared, proof): raise ValueError('Effective coherence report differs from actual delta proof')
     return proof
 
 
@@ -945,6 +965,9 @@ def validate_delta_admission(run, key, binding):
     """Only admit the actual revocation/review transition of a previously bound unit11."""
     from synthesis_pipeline import _local_acceptance_record_sha256
     run = Path(run).resolve()
+    if key == 'unit_001' and (run / 'reports/abstract_source_repair.json').exists():
+        from abstract_source_repair import validate_abstract_admission
+        return validate_abstract_admission(run, binding)
     if key != 'unit_011': return False
     path = run / 'synthesis_candidates/accepted/unit_011.json'
     record = _read(path)

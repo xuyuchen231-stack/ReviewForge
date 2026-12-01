@@ -22,7 +22,7 @@ def _bound(root,entry):
     if _file_sha(path)!=entry['sha256']:raise ValueError('Selected repair evidence artifact hash changed')
     return path
 
-def _inputs(run,unit_id,binding,base_text):
+def _inputs(run,unit_id,binding,base_text,*,expected_contract=None):
     from synthesis_pipeline import units,contract_digest,matrix_for_unit,unit_evidence
     from reviewforge_v4 import gate_block
     from manuscript_integrity import unique_label_targets
@@ -30,7 +30,8 @@ def _inputs(run,unit_id,binding,base_text):
     if not run.is_relative_to(root):raise ValueError('Run is outside selected repair authorization')
     unit=next(u for u in units(source) if u['id']==unit_id)
     plan=_read(run/'synthesis_plan.json');argument=next(u for u in plan['units'] if u['id']==unit_id)
-    contract=contract_digest(plan,matrix_for_unit(run,unit_id),unit_evidence(run,unit,argument),unit_id)
+    contract=(contract_digest(plan,matrix_for_unit(run,unit_id),unit_evidence(run,unit,argument),unit_id)
+              if expected_contract is None else expected_contract)
     if _digest(source)!=binding['source_sha256'] or contract!=binding['contract_sha256']:
         raise ValueError('Selected repair source or scientific contract changed')
     path=_inside(root,binding['candidate_file']);candidate=path.read_text(encoding='utf-8')

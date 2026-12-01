@@ -77,7 +77,7 @@ def virtual_body_context(run, overrides=None, budget=12000):
             'primary_source_inspection': 'No new inspection is claimed; original source anchors are supplied separately.'}
 
 
-def abstract_context_binding(run, overrides):
+def abstract_context_binding(run, overrides, abstract_snapshot=None):
     """Describe the unchanged Abstract and exact provisional new body context."""
     from synthesis_pipeline import units, is_abstract_heading, digest, contract_digest, matrix_for_unit, unit_evidence
     run = Path(run).resolve()
@@ -87,7 +87,7 @@ def abstract_context_binding(run, overrides):
         raise ValueError('Scoped conclusion review requires exactly one unchanged Abstract')
     unit = abstracts[0]
     path = run / 'synthesis_candidates/accepted' / (unit['id'] + '.json')
-    record, candidate = _read(path), path.with_suffix('.tex').read_text(encoding='utf-8')
+    record, candidate = (_read(path), path.with_suffix('.tex').read_text(encoding='utf-8')) if abstract_snapshot is None else (abstract_snapshot['record'], abstract_snapshot['candidate'])
     if (record.get('status') != 'model_review_passed' or record.get('open_major_issues') or
             record.get('candidate_sha256') != digest(candidate) or record.get('source_sha256') != digest(source) or
             record.get('unit_source_sha256') != unit['source_sha256']):
@@ -100,7 +100,8 @@ def abstract_context_binding(run, overrides):
     new_contract = contract_digest(plan, matrix_for_unit(run, unit['id']),
                                    unit_evidence(run, unit, argument, body_context_override=context), unit['id'])
     return {'unit_id': unit['id'], 'source_sha256': digest(source),
-            'abstract_record_sha256': _sha(path), 'abstract_text_file_sha256': _sha(path.with_suffix('.tex')),
+            'abstract_record_sha256': _sha(path) if abstract_snapshot is None else abstract_snapshot['record_sha256'],
+            'abstract_text_file_sha256': _sha(path.with_suffix('.tex')) if abstract_snapshot is None else abstract_snapshot['text_file_sha256'],
             'abstract_candidate_sha256': digest(candidate), 'old_contract_sha256': record['contract_sha256'],
             'new_contract_sha256': new_contract, 'new_body_context_sha256': canonical_sha(context)}
 
