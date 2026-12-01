@@ -92,12 +92,15 @@ def repair_slots(packed):
   else:sequence.append({'literal':part})
  return {'sequence':sequence,'editable':editable}
 
-def read_slot_segments(slots,response,requested=None):
+def read_slot_segments(slots,response,requested=None,ignored=None):
  rows=response.get('segments') if isinstance(response,dict) else None
  if not isinstance(rows,list):raise ValueError('Missing editable segments')
  expected=set(slots['editable'] if requested is None else requested);good={};bad=set()
  for row in rows:
-  if not isinstance(row,dict) or row.get('id') not in expected:raise ValueError('Unexpected editable segment ID')
+  if not isinstance(row,dict) or not isinstance(row.get('id'),str):raise ValueError('Unexpected editable segment ID')
+  if row['id'] not in expected:
+   if ignored is not None and row['id'] not in ignored:ignored.append(row['id'])
+   continue
   i=row['id'];text=row.get('text')
   if i in good:bad.add(i);continue
   if not isinstance(text,str) or not text.strip() or ALIAS.search(text) or TOKEN.search(text) or not validate_translation(slots['editable'][i],text)[0]:bad.add(i);continue
@@ -184,6 +187,13 @@ def _batches(rows,limit=6500,count=3):
   batch.append(row);size+=n
  if batch:yield batch
 
+def _write_row(i,packed,reason):
+ row={'id':i,'text':packed['text'],'atoms':[{'tag':a['tag'],'value':a['value']} for a in packed['atoms']]}
+ if reason:
+  hint=re.sub(r'\$[^$]*\$|\\[A-Za-z]+(?:\{[^}]*\})?', '[protected source expression]',reason)
+  row['fault_hint']=re.sub(r'\d+(?:\.\d+)?','[source value]',hint)[:320]
+ return row
+
 def run_units(units,call,directory,context,historical=None,deadline=None,recovery=None):
  from autonomous_review import RunLock
  with RunLock(Path(directory)/'workflow.lock'):
@@ -254,6 +264,18 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
  def save():atomic_json(path,state)
  def pending(i,counter):
   return any(not state['requests'].get(k,{}).get('applied') and (directory/'responses'/(k+'.json')).exists() for k in state['units'][i].get(counter,[]))
+ def pending_recovery_draft(i):
+  # Resume the exact saved envelope before choosing a different strategy. A
+  # reserved transport still needs send()'s explicit physical-recovery proof.
+  keys=[k for k in state['units'][i].get('recovery_drafts',[]) if k in state['requests'] and not state['requests'][k].get('applied')]
+  if len(keys)>1:raise ValueError('Conflicting unapplied recovery drafts')
+  if not keys:return None
+  key=keys[0];request=json.loads((directory/'requests'/(key+'.json')).read_text(encoding='utf-8'))
+  if (request.get('binding')!=key or request.get('role')!='writer' or request.get('ids')!=[i] or
+      request.get('system') not in (SLOT_SYSTEM,WRITE_SYSTEM) or
+      sha(json.dumps([request.get('system'),request.get('payload'),'writer'],ensure_ascii=False,sort_keys=True))!=key):
+   raise ValueError('Unapplied recovery draft binding changed')
+  return request
  def applied(key):state['requests'][key]['applied']=True
 
  transport_recovery=recovery
@@ -301,12 +323,8 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
   for i,u in mapping.items():
    r=state['units'][i]
    if r['accepted'] or r.get('needs_review') or r.get('fixed_slot_recovery') or (budget_used(r,'writer')>=2 and not pending(i,'drafts')):continue
-   p=packs[i];row={'id':i,'text':p['text'],'atoms':[{'tag':a['tag'],'value':a['value']} for a in p['atoms']]}
-   if r.get('reason'):
-    hint=re.sub(r'\$[^$]*\$|\\[A-Za-z]+(?:\{[^}]*\})?', '[protected source expression]',r['reason'])
-    hint=re.sub(r'\d+(?:\.\d+)?','[source value]',hint)
-    row['fault_hint']=hint[:320]
-   drafts.append(row)
+   if budget_used(r,'reviewer')>=2 and not pending(i,'drafts'):continue
+   drafts.append(_write_row(i,packs[i],r.get('reason','')))
   for batch in _batches(drafts):
    ids=[x['id'] for x in batch];raw,key=send(WRITE_SYSTEM,{'context':context,'units':batch},'writer',ids)
    try:parsed=parse_writes(raw,ids,partial=True)
@@ -348,22 +366,39 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
    r=state['units'][i]
    if r['accepted']:continue
    r.setdefault('recovery_drafts',[]);r.setdefault('recovery_reviews',[])
-   if not r.get('needs_review') and (budget_used(r,'writer')<2 or pending(i,'recovery_drafts')):
+   outstanding=pending_recovery_draft(i) if not r.get('needs_review') else None
+   if (not r.get('needs_review') and (budget_used(r,'writer')<2 or outstanding) and
+       (budget_used(r,'reviewer')<2 or pending(i,'recovery_drafts'))):
     slots=repair_slots(packs[i]);retained=r.get('partial_slots',{})
     if retained and r.get('partial_slots_source_sha256')!=source_contract(u):raise ValueError('Partial spans source binding changed')
     requested=[k for k in slots['editable'] if k not in retained]
-    payload={'context':context,'sequence':slots['sequence'],'requested_ids':requested,'retained_segments':retained,'fault_hint':r.get('reason','')[:600]}
-    raw,key=send(SLOT_SYSTEM,payload,'writer',[i],recovery=True)
+    if outstanding:
+     system,payload=outstanding['system'],outstanding['payload']
+    elif r['recovery_drafts']:
+     # Fragment boundaries can shift claims between citations or leave a lone
+     # article uneditable. The existing second draft translates the whole unit;
+     # no new draft/review allowance and no slot-ID migration are introduced.
+     system=WRITE_SYSTEM;payload={'context':context,'units':[_write_row(i,packs[i],r.get('reason',''))]}
+    else:
+     system=SLOT_SYSTEM;payload={'context':context,'sequence':slots['sequence'],'requested_ids':requested,'retained_segments':retained,'fault_hint':r.get('reason','')[:600]}
+    raw,key=send(system,payload,'writer',[i],recovery=True)
     try:
-     response=parse_json_response(raw)[0]
-     if isinstance(response,dict) and isinstance(response.get('segments'),list):
-      for row in response['segments']:
-       if isinstance(row,dict) and isinstance(row.get('text'),str):row['text']=metric_repair(i,row['text'])
-     good=read_slot_segments(slots,response,requested);retained={**retained,**good}
-     r.update(partial_slots=retained,partial_slots_source_sha256=source_contract(u))
-     candidate=assemble_slots(packs[i],slots,{'segments':[{'id':k,'text':t} for k,t in retained.items()]})
+     if system==WRITE_SYSTEM:
+      text=parse_writes(raw,[i],partial=True).get(i)
+      candidate=unpack_unit(packs[i],metric_repair(i,text) if isinstance(text,str) else text)
+      r['history'].append({'whole_unit_recovery_draft':key,'accepted':False})
+     else:
+      response=parse_json_response(raw)[0]
+      if isinstance(response,dict) and isinstance(response.get('segments'),list):
+       for row in response['segments']:
+        if isinstance(row,dict) and isinstance(row.get('text'),str):row['text']=metric_repair(i,row['text'])
+      ignored=[];good=read_slot_segments(slots,response,payload['requested_ids'],ignored)
+      if ignored:r['history'].append({'recovery_draft':key,'ignored_segment_ids':ignored,'accepted':False})
+      retained={**retained,**good}
+      r.update(partial_slots=retained,partial_slots_source_sha256=source_contract(u))
+      candidate=assemble_slots(packs[i],slots,{'segments':[{'id':k,'text':t} for k,t in retained.items()]})
     except ValueError as exc:
-     r['reason']='Fixed-slot recovery defect: '+str(exc);r['history'].append({'recovery_draft':key,'rejected':r['reason']});applied(key);save();continue
+     r['reason']=('Whole-unit' if system==WRITE_SYSTEM else 'Fixed-slot')+' recovery defect: '+str(exc);r['history'].append({'recovery_draft':key,'rejected':r['reason']});applied(key);save();continue
     if sha(candidate.strip())==r.get('rejected_candidate_sha256'):
      r['reason']='Same candidate previously rejected; no repeated review';applied(key);save();continue
     r.update(candidate=candidate,needs_review=True,candidate_sha256=sha(candidate));applied(key);save()

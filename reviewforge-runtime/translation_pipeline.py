@@ -139,6 +139,9 @@ def mask_tex(text):
 
 MIXED_ABBREVIATIONS={'pH','pO','pCO','pKa','qPCR','qRT','mRNA','rRNA','tRNA','siRNA','miRNA','scFv','GPo','Mut','mL','min','tanh','ReLU'}
 PROSE_HEADINGS={'ABSTRACT','INTRODUCTION','BACKGROUND','METHOD','METHODS','RESULT','RESULTS','DISCUSSION','CONCLUSION','CONCLUSIONS','MODEL','MODELS','DATA','STUDY','STUDIES','TRAINING','VALIDATION','PREDICTION'}
+# Exact proper publication names, like scientific binomials, are identifiers.
+# Never extend this to arbitrary capitalized text or unchanged English prose.
+PUBLICATION_IDENTIFIERS=frozenset({'ACS Engineering Au'})
 
 
 def abbreviation_only(text):
@@ -151,6 +154,7 @@ def identifier_fragment(source,candidate):
     # An unchanged literal binomial is a scientific identifier, not English
     # prose. Keep this exception exact so cache/token numbering does not change.
     if source.strip()==candidate.strip()=='Penicillium chrysogenum':return True
+    if source.strip()==candidate.strip() and source.strip() in PUBLICATION_IDENTIFIERS:return True
     normalize=lambda value:re.sub(r'\s+','',value.translate(str.maketrans('；，：（）',';,:()'))).lower()
     roman=re.fullmatch(r'\s*[;,:]?\s*\(([ivxlcdm]+)\)\s*',source,re.I)
     if roman and roman.group(1).lower() in {'i','ii','iii','iv','v','vi','vii','viii','ix','x','xi','xii','xiii','xiv','xv','xvi','xvii','xviii','xix','xx'} and normalize(source)==normalize(candidate):return True
@@ -216,6 +220,12 @@ def validate_unit(source, candidate):
         new_words = re.findall(r'\b[A-Za-z]+\b', after.lower())
         original_case=re.findall(r'\b[A-Za-z]+\b',before)
         triples = {tuple(old_words[i:i+3]) for i in range(len(old_words)-2) if not all(w.isupper() or abbreviation_only(w) for w in original_case[i:i+3])}
+        for title in PUBLICATION_IDENTIFIERS:
+            # Only exact, source-present names; other copied prose still fails.
+            pattern=r'(?<![A-Za-z])'+re.escape(title)+r'(?![A-Za-z])'
+            if re.search(pattern,before) and re.search(pattern,after):
+                words=re.findall(r'\b[A-Za-z]+\b',title.lower())
+                triples.difference_update(tuple(words[i:i+3]) for i in range(len(words)-2))
         # Preserve cited author lists; copied surnames are not untranslated prose.
         name=r'(?:(?:von|van|de|del|da|dos)\s+)?[A-Z][A-Za-z-]+'
         for authors in re.finditer(r'\b'+name+r'(?:,\s*'+name+r')+,\s*and\s+'+name+r'\b',before):

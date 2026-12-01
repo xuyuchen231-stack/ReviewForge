@@ -35,7 +35,7 @@ class ProductionBilingualTests(unittest.TestCase):
    run_units(units,call,Path(d),'topic')
    self.assertEqual(sum('a' in ids for role,ids in seen if role=='writer'),1)
    self.assertEqual(sum('a' in ids for role,ids in seen if role=='reviewer'),1)
- def test_complex_new_unit_repairs_only_missing_slots_within_same_two_drafts(self):
+ def test_complex_new_unit_uses_coherent_second_draft_within_same_allowance(self):
   unit=self.unit('The battery uses $a=1$ and $b=2$; losses are $c=3$ while $d=4$ remains fixed.');calls=[]
   slots=repair_slots(pack_unit(unit['source'],unit['saved']));keys=list(slots['editable'])
   def call(system,payload,role):
@@ -44,8 +44,8 @@ class ProductionBilingualTests(unittest.TestCase):
     for phrase in ['该电池使用','损耗为','保持不变']:self.assertIn(phrase,payload['units'][0]['zh'])
     return 'a 1111 -'
    if len([r for r,p in calls if r=='writer'])==1:return json.dumps({'segments':[{'id':k,'text':['该电池使用','以及','；损耗为','，而'][n]} for n,k in enumerate(keys[:-1])]})
-   self.assertEqual(payload['requested_ids'],keys[-1:]);self.assertEqual(set(payload['retained_segments']),set(keys[:-1]));self.assertTrue(payload['sequence'])
-   return json.dumps({'segments':[{'id':keys[-1],'text':'保持不变。'}]})
+   self.assertNotIn('sequence',payload);self.assertEqual(payload['units'][0]['text'],pack_unit(unit['source'],unit['saved'])['text'])
+   return '<u id="a">该电池使用[[0]]以及[[1]]；损耗为[[2]]，而[[3]]保持不变。</u>'
   with tempfile.TemporaryDirectory() as d:
    run_units([unit],call,Path(d),'battery')
    state=json.loads((Path(d)/'workflow.json').read_text(encoding='utf-8'))['units']['a']
