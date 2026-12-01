@@ -63,6 +63,8 @@ class FigureAdaptationTests(unittest.TestCase):
         adapted,_=f.render_figure_view(self.source,self.run,self.spec)
         marked=mark_wide_material(adapted)
         self.assertNotEqual(marked,adapted)
+        self.receipt(self.verdict())
+        self.assertEqual(f.adapted_compaction_report(marked,self.run,self.spec)['status'],'PASS')
         self.assertEqual(f.render_figure_view(marked,self.run,self.spec)[0],marked)
         for bad in (marked.replace('A supported figure','Changed scientific claim',1),
                     marked.replace('rf-wide-0000-end','rf-wide-9999-end',1)):
