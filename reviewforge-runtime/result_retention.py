@@ -17,7 +17,9 @@ from reviewforge import atomic_json
 VALIDATION_NAMES={'layout_route_validation','reference_order_validation','comprehensive_validation',
                   'release_route_validation','gpt_workflow_validation','delivery_route_validation'}
 RUN_VALIDATION_NAMES={'publication_revision','publication_automatic_validation','editorial_validation','editorial_readiness_validation'}
-DERIVED_SUFFIXES={'.aux','.xdv','.fls','.fdb_latexmk','.toc','.synctex'}
+# The recorder (.fls) is the durable list of actual compiler inputs used by
+# build_is_current; removing it discards figure bindings from a valid build.
+DERIVED_SUFFIXES={'.aux','.xdv','.fdb_latexmk','.toc','.synctex'}
 IMPROVEMENT_CHECKS=('scientific_content_preserved','no_new_major_issues','synthesis_improved','redundancy_reduced','readability_improved')
 
 
