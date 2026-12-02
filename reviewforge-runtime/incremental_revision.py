@@ -851,6 +851,9 @@ class RevisionScope:
 
 def validate_checkpoint_scope(state, path, payload, role, transport_root=None):
     """Admission proof for the existing native checkpoint/physical-send code."""
+    if state.get('active_revision_protocol_request'):
+        from protocol_clarification import validate_checkpoint_protocol
+        return validate_checkpoint_protocol(state, path, payload, role, transport_root)
     if state.get('active_revision_delivery_request'):
         from revision_delivery import validate_checkpoint_delivery
         return validate_checkpoint_delivery(state, path, payload, role, transport_root)

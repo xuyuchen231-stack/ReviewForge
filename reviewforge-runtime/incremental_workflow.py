@@ -44,7 +44,8 @@ def configure_free_api(env_file,transport_root):
     return api
 
 
-def prepare_job(job,run,authorization,plan,evidence,bibliography,literature,assets,env_file):
+def prepare_job(job,run,authorization,plan,evidence,bibliography,literature,assets,env_file,
+                clarification_authorization=None,clarification_proposal=None):
     scope=prepare_revision(run,authorization,plan,evidence)
     from revision_delivery import bibliography as assemble_bibliography
     from manuscript_requirements import audit
@@ -62,8 +63,26 @@ def prepare_job(job,run,authorization,plan,evidence,bibliography,literature,asse
         'scope_manifest_sha256':file_sha(scope.directory/'manifest.json'),'inputs':inputs,
         'env_file':str(Path(env_file).resolve()),'runtime_files':runtime_fingerprint(Path(__file__).parent),
         'parent_modified':False,'paid_models':False,'shutdown':False,'email':False}
+    if bool(clarification_authorization)!=bool(clarification_proposal):
+        raise ValueError('A clarification requires both the exact authorization and proposal')
+    if clarification_authorization:
+        from protocol_clarification import prepare_clarification
+        prepare_clarification(scope.directory,clarification_authorization,clarification_proposal)
+        manifest['protocol_clarification']={
+            'authorization':str(Path(clarification_authorization).resolve()),
+            'proposal':str(Path(clarification_proposal).resolve())}
+        for name,path in manifest['protocol_clarification'].items():
+            manifest['inputs']['clarification_'+name]={'path':path,'sha256':file_sha(path)}
     _put(job/'job.json',json.dumps(manifest,ensure_ascii=False,indent=2).encode('utf-8'))
     return {'status':'PREPARED_NO_API','scope':str(scope.directory),'job':str(job)}
+
+
+def run_authorized_clarification(scope,manifest,api):
+    grant=manifest.get('protocol_clarification')
+    if not grant:return None
+    from protocol_clarification import prepare_clarification
+    clarification=prepare_clarification(scope.directory,grant['authorization'],grant['proposal'])
+    return clarification.run(clarification.checkpoint_sender(api))
 
 
 def execute_job(job):
@@ -94,6 +113,13 @@ def execute_job(job):
         api=configure_free_api(manifest['env_file'],scope.manifest['transport_root'])
         status('REVIEWING_CHANGED_PASSAGES')
         try:
+            if manifest.get('protocol_clarification'):
+                status('CLARIFYING_AUTHORIZED_REVIEW_RESULT')
+                result=run_authorized_clarification(scope,manifest,api)
+                atomic_json(job/'clarification_result.json',result)
+                if result['status']!='model_review_passed':
+                    status('NEEDS_ATTENTION',unresolved=['protocol_clarification']);return result
+                scope=RevisionScope(scope.directory)
             if scope.state['status']!='model_review_passed':
                 result=scope.run(scope.checkpoint_sender(api),repair=True,batch_size=3)
                 atomic_json(job/'scientific_result.json',result)
@@ -136,6 +162,8 @@ def main():
     prep=sub.add_parser('prepare')
     for name in ('job','run','authorization','plan','evidence','bibliography','literature','assets','env_file'):
         prep.add_argument('--'+name.replace('_','-'),required=True)
+    for name in ('clarification_authorization','clarification_proposal'):
+        prep.add_argument('--'+name.replace('_','-'))
     work=sub.add_parser('run');work.add_argument('--job',required=True)
     args=vars(p.parse_args());command=args.pop('command')
     result=prepare_job(**args) if command=='prepare' else execute_job(**args)

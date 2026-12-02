@@ -3,6 +3,28 @@ from pathlib import Path
 from unittest.mock import patch
 
 class IncrementalWorkflowTests(unittest.TestCase):
+    def test_authorized_clarification_is_once_before_ordinary_review(self):
+        from incremental_workflow import run_authorized_clarification
+        from unittest.mock import MagicMock
+        scope=MagicMock();scope.directory=Path('scope')
+        scope.state={'status':'needs_attention'}
+        protocol=MagicMock();protocol.run.return_value={'status':'model_review_passed'}
+        manifest={'protocol_clarification':{'authorization':'grant.json','proposal':'proposal.json'}}
+        with patch('protocol_clarification.prepare_clarification',return_value=protocol) as prepare:
+            result=run_authorized_clarification(scope,manifest,object())
+        self.assertEqual(result['status'],'model_review_passed')
+        prepare.assert_called_once_with(scope.directory,'grant.json','proposal.json')
+        protocol.run.assert_called_once()
+        scope.run.assert_not_called()
+
+    def test_no_grant_does_not_create_a_clarification(self):
+        from incremental_workflow import run_authorized_clarification
+        from unittest.mock import MagicMock
+        scope=MagicMock()
+        with patch('protocol_clarification.prepare_clarification') as prepare:
+            self.assertIsNone(run_authorized_clarification(scope,{},object()))
+        prepare.assert_not_called()
+
     def test_free_primary_configuration_never_probes_or_constructs_backups(self):
         from incremental_workflow import configure_free_api
         env={'USERPROFILE':str(Path.home()),'RF_API_KEY':'unit-test-placeholder','RF_BASE_URL':'https://tokenharbor.ai/api/v1',
