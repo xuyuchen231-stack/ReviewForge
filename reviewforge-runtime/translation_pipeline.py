@@ -160,8 +160,8 @@ def identifier_fragment(source,candidate):
     if roman and roman.group(1).lower() in {'i','ii','iii','iv','v','vi','vii','viii','ix','x','xi','xii','xiii','xiv','xv','xvi','xvii','xviii','xix','xx'} and normalize(source)==normalize(candidate):return True
     # A leading article has no standalone Chinese equivalent before an immutable
     # strain identifier. Restrict this exception to unchanged identifiers.
-    before=source.strip().strip('(),.;:')
-    after=candidate.strip().strip('(),.;:')
+    before=source.strip().strip('(),.;:，。；：（）')
+    after=candidate.strip().strip('(),.;:，。；：（）')
     before=re.sub(r'^(?:The|the|A|a|An|an)\s+','',before)
     return before==after and (before=='Research Square v' or abbreviation_only(before))
 

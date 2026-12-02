@@ -401,6 +401,10 @@ class RevisionDelivery:
         if any(row['status'] != 'PASS' for row in checks.values()):
             atomic_json(self.directory / 'requirements_check.json', checks)
             raise ValueError('Complete bilingual translation failed explicit publication requirements')
+        from publication_versions import preserve_publication
+        preservation = preserve_publication(self.directory, english, chinese, self.workflow, context,
+                                             self.manifest['scope_binding'], self.manifest.get('figure_pairs'))
+        atomic_json(self.directory / 'publication_preservation.json', preservation)
         self.publication.mkdir(parents=True, exist_ok=True)
         # Copy only original referenced dependencies, then explicit revision
         # assets. Packaging later independently discovers actual final references.

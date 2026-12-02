@@ -81,6 +81,10 @@ def repair_source_prose(unit,candidate):
   updated=re.sub('('+q+r')\s*[，,]\s*对应'+re.escape(label)+r'的开环验证',r'\1，此值来自开环验证',updated)
   edits.append({'kind':'paired_metric_experiment_scope','experiment':match['second_ordinal'].lower(),'quantity_tokens':second})
   candidate=updated
+ from translation_surface_repair import repair_surface_prose,detect_residual_prose
+ candidate,surface_edits=repair_surface_prose(unit,candidate);edits.extend(surface_edits)
+ residual=detect_residual_prose(source,candidate)
+ if residual:raise ValueError('Untranslated English prose residual: '+','.join(sorted({r['word'] for r in residual})))
  if TOKEN.findall(source)!=TOKEN.findall(candidate):raise ValueError('Source-bound prose repair changed protected values')
  return candidate,edits
 
@@ -97,8 +101,10 @@ def pack_unit(source,saved):
  text=ATOM.sub(replace,source)
  return {'source':source,'text':text,'atoms':atoms}
 
-def unpack_unit(packed,text):
+def unpack_unit(packed,text,repairs=None):
  if not isinstance(text,str) or not text.strip():raise ValueError('Empty complete-unit translation')
+ from translation_structural_repair import restore_literal_headings
+ text,structural_repairs=restore_literal_headings(packed,text)
  expected=list(range(len(packed['atoms'])));found=[int(m.group(1)) for m in ALIAS.finditer(text)]
  if any(x not in expected for x in found) or len(found)!=len(set(found)):raise ValueError('Unknown or duplicated compact atom')
  text=ALIAS.sub(lambda m:'[['+str(int(m.group(1)))+']]',text)
@@ -118,8 +124,11 @@ def unpack_unit(packed,text):
    m=matches[0];text=text[:m.start()]+'[['+str(i)+']]'+text[m.end():]
  if [int(m.group(1)) for m in ALIAS.finditer(text)]!=expected:raise ValueError('Atoms changed, omitted or reordered')
  candidate=ALIAS.sub(lambda m:packed['atoms'][int(m.group(1))]['original'],text)
+ from translation_surface_repair import repair_surface_prose
+ candidate,surface_repairs=repair_surface_prose(packed,candidate)
  ok,reason=validate_translation(packed['source'],candidate)
  if not ok:raise ValueError(reason)
+ if repairs is not None:repairs.extend(structural_repairs+surface_repairs)
  return candidate
 
 def repair_slots(packed):
@@ -182,6 +191,17 @@ def parse_writes(raw,expected,partial=False):
    conflicted.add(i)
   if i not in conflicted:rows[i]=text
  for i in conflicted:rows.pop(i,None)
+ if not rows and '<u' not in raw and raw.strip().startswith(('{','```json')):
+  try:data=parse_json_response(raw)[0]
+  except ValueError:data=None
+  json_rows=data.get('units') if isinstance(data,dict) and 'units' in data else [data]
+  if isinstance(json_rows,list):
+   for row in json_rows:
+    if not isinstance(row,dict) or set(row)!={'id','text'} or not isinstance(row.get('text'),str):
+     raise ValueError('Incomplete explicitly bound translation JSON')
+    i=row['id']
+    if i not in expected or i in rows:raise ValueError('Unknown or duplicated translation JSON ID')
+    rows[i]=row['text'].strip()
  if not partial and set(rows)!=set(expected):raise ValueError('Incomplete complete-unit response')
  return rows
 
@@ -221,6 +241,7 @@ REVIEW_SYSTEM='''Independently check each complete English/Chinese pair for scie
 
 # Keep the earlier protocol constants for exact pending-request restoration.
 WHOLE_WRITE_SYSTEM=WRITE_SYSTEM+'''\nUnits can be intentional source windows beginning or ending mid-sentence. Translate only the supplied text; never complete an absent clause. Preserve which experiment and operating condition each metric describes. A second value is not a different product unless English says so. Distinguish unqualified CPU resource cost from explicitly stated wall time.'''
+ORDERED_REPAIR_SYSTEM=SLOT_SYSTEM+'''\nThis is the existing final writer attempt for ONE complete source window, not independent fragment translation. The units row contains the complete original text and all atoms, plus ordered_sequence and ordered_editable_spans. Plan one faithful Chinese reading of the entire unit before assigning prose to spans. Return JSON {"id":"the exact supplied unit ID","segments":[{"id":"s0","text":"..."},...]}. Supply every requested span exactly once. Fixed atoms are inserted in original source order by code. Preserve every relationship across a fixed atom, including condition, model, citation and metric attribution. Do not emit fixed values in span text. The assembled COMPLETE English/Chinese window will still undergo normal independent review. No review or approval is requested in this writer call.'''
 BOUNDARY_REVIEW_SYSTEM=REVIEW_SYSTEM+'''\nSome units are intentional windows whose English and Chinese start or end mid-sentence. Use read_only_boundary_context to check the continuation, but never require translation of text outside the supplied unit. Context neighbors are not review targets; output decisions only for units. A context translation can still be pending and is not an approval authority. All actual omissions, shifted metric/experiment attribution and scientific conflicts inside the target still fail.'''
 
 def _batches(rows,limit=6500,count=3):
@@ -329,6 +350,12 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
   if r['accepted']:
    proof=r.get('receipt',{})
    if proof.get('source_sha256')!=source_contract(u) or proof.get('context_sha256')!=sha(context) or proof.get('candidate_sha256')!=sha(r.get('candidate','')) or proof.get('checks')!='1111' or proof.get('issues') or not validate_translation(u['source'],r.get('candidate'))[0]:raise ValueError('Accepted translation receipt changed')
+ from translation_cache_repair import audit_cached_candidates
+ state,cache_audit=audit_cached_candidates(units,state,context)
+ if cache_audit['unresolved']:
+  audit_path=directory/'cached_surface_repair_history.json'
+  previous=json.loads(audit_path.read_text(encoding='utf-8')) if audit_path.exists() else []
+  atomic_json(audit_path,previous+[cache_audit]);atomic_json(path,state)
  def save():atomic_json(path,state)
  def pending(i,counter):
   return any(not state['requests'].get(k,{}).get('applied') and (directory/'responses'/(k+'.json')).exists() for k in state['units'][i].get(counter,[]))
@@ -365,7 +392,7 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
   if not keys:return None
   key=keys[0];request=json.loads((directory/'requests'/(key+'.json')).read_text(encoding='utf-8'))
   if (request.get('binding')!=key or request.get('role')!='writer' or request.get('ids')!=[i] or
-      request.get('system') not in (SLOT_SYSTEM,WRITE_SYSTEM,WHOLE_WRITE_SYSTEM) or
+      request.get('system') not in (SLOT_SYSTEM,WRITE_SYSTEM,WHOLE_WRITE_SYSTEM,ORDERED_REPAIR_SYSTEM) or
       sha(json.dumps([request.get('system'),request.get('payload'),'writer'],ensure_ascii=False,sort_keys=True))!=key):
    raise ValueError('Unapplied recovery draft binding changed')
   return request
@@ -414,6 +441,10 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
   ok,reason=validate_translation(mapping[i]['source'],corrected)
   if not ok:raise ValueError(reason)
   return corrected
+ def unpack_candidate(i,text):
+  edits=[];candidate=unpack_unit(packs[i],metric_repair(i,text) if isinstance(text,str) else text,repairs=edits)
+  if edits:state['units'][i]['history'].append({'source_bound_structural_correction':edits,'source_sha256':source_contract(mapping[i]),'candidate_sha256':sha(candidate),'accepted':False})
+  return candidate
  for round_no in range(2):
   pending_writes=pending_envelopes('writer',('drafts',));pending_ids={i for request in pending_writes for i in request['ids']}
   drafts=[]
@@ -431,7 +462,7 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
     r=state['units'][i]
     try:
      text=parsed.get(i)
-     candidate=source_prose_repair(i,unpack_unit(packs[i],metric_repair(i,text) if isinstance(text,str) else text))
+     candidate=source_prose_repair(i,unpack_candidate(i,text))
     except ValueError as exc:r['reason']='Structural translation defect: '+str(exc);r['fixed_slot_recovery']=True;r['history'].append({'draft':key,'rejected':r['reason']});continue
     if sha(candidate.strip())==r.get('rejected_candidate_sha256'):
      r['reason']='Same candidate previously rejected; no repeated review';continue
@@ -487,15 +518,32 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
     if outstanding:
      system,payload=outstanding['system'],outstanding['payload']
     else:
-     # All new attempts are complete windows. Only an exact older slot envelope
-     # is replayed; no new fragmented draft can shift clauses across citations.
-     system=WHOLE_WRITE_SYSTEM;payload={'context':context,'units':[_write_row(i,packs[i],r.get('reason',''))]}
+     # Keep the complete source window and atom meanings visible while making
+     # source order a code invariant. This spends the same remaining writer
+     # attempt, then reviews the fully assembled pair, never isolated spans.
+     row=_write_row(i,packs[i],r.get('reason',''))
+     row.update(ordered_sequence=slots['sequence'],ordered_editable_spans=slots['editable'],requested_ids=list(slots['editable']))
+     system=ORDERED_REPAIR_SYSTEM;payload={'context':context,'units':[row]}
     raw,key=send(system,payload,'writer',[i],recovery=True)
     try:
      if system in (WRITE_SYSTEM,WHOLE_WRITE_SYSTEM):
       text=parse_writes(raw,[i],partial=True).get(i)
-      candidate=unpack_unit(packs[i],metric_repair(i,text) if isinstance(text,str) else text)
+      candidate=unpack_candidate(i,text)
       r['history'].append({'whole_unit_recovery_draft':key,'accepted':False})
+     elif system==ORDERED_REPAIR_SYSTEM:
+      # A valid old whole-unit envelope is equally complete; a bare unbound
+      # string is not. Otherwise require the exact JSON unit identity and all
+      # source-ordered editable spans before assembling the complete pair.
+      complete=parse_writes(raw,[i],partial=True) if '<u' in raw else {}
+      if i in complete:candidate=unpack_candidate(i,complete[i])
+      else:
+       response=parse_json_response(raw)[0]
+       if not isinstance(response,dict) or response.get('id')!=i or set(response)!={'id','segments'}:
+        raise ValueError('Ordered recovery unit identity changed')
+       for segment in response.get('segments',[]):
+        if isinstance(segment,dict) and isinstance(segment.get('text'),str):segment['text']=metric_repair(i,segment['text'])
+       candidate=assemble_slots(packs[i],slots,response)
+      r['history'].append({'complete_window_ordered_recovery_draft':key,'accepted':False})
      else:
       response=parse_json_response(raw)[0]
       if isinstance(response,dict) and isinstance(response.get('segments'),list):
@@ -508,7 +556,9 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
       candidate=assemble_slots(packs[i],slots,{'segments':[{'id':k,'text':t} for k,t in retained.items()]})
     except ValueError as exc:
      r['reason']=('Whole-unit' if system in (WRITE_SYSTEM,WHOLE_WRITE_SYSTEM) else 'Fixed-slot')+' recovery defect: '+str(exc);r['history'].append({'recovery_draft':key,'rejected':r['reason']});applied(key);save();continue
-    candidate=source_prose_repair(i,candidate)
+    try:candidate=source_prose_repair(i,candidate)
+    except ValueError as exc:
+     r['reason']='Complete-unit recovery defect: '+str(exc);r['history'].append({'recovery_draft':key,'rejected':r['reason']});applied(key);save();continue
     if sha(candidate.strip())==r.get('rejected_candidate_sha256'):
      r['reason']='Same candidate previously rejected; no repeated review';applied(key);save();continue
     r.update(candidate=candidate,needs_review=True,candidate_sha256=sha(candidate));applied(key);save()

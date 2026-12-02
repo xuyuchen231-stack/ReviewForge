@@ -5,7 +5,7 @@ from pathlib import Path
 
 from translation_pipeline import mask_tex
 from translation_workflow import (
-    SLOT_SYSTEM, WRITE_SYSTEM, WHOLE_WRITE_SYSTEM, assemble_slots, budget_used, pack_unit,
+    SLOT_SYSTEM, WRITE_SYSTEM, WHOLE_WRITE_SYSTEM, ORDERED_REPAIR_SYSTEM, assemble_slots, budget_used, pack_unit,
     read_slot_segments, repair_slots, run_units, sha, source_contract,
 )
 
@@ -24,27 +24,30 @@ class WholeRetryTests(unittest.TestCase):
     def whole(self, packed):
         return ('<u id="a">该电池使用[[0]]以及[[1]]；损耗为[[2]]，而[[3]]保持不变。</u>')
 
-    def test_failed_slot_attempt_uses_whole_unit_second_allowance(self):
+    def test_failed_slot_attempt_uses_complete_ordered_window_second_allowance(self):
         unit, packed, slots, rows = self.fixture()
         seen = []
         def call(system, payload, role):
             seen.append((system, payload, role))
             if role == 'reviewer':
-                self.assertEqual(payload['units'][0]['zh'], '该电池使用$a=1$以及$b=2$；损耗为$c=3$，而$d=4$保持不变。')
+                self.assertEqual(payload['units'][0]['zh'], '该电池使用 $a=1$ 以及 $b=2$；损耗为 $c=3$ ，而 $d=4$ 保持不变。')
                 return 'a 1111 -'
             if len([row for row in seen if row[2] == 'writer']) == 1:
                 return json.dumps({'segments': rows[:-1]})
-            self.assertEqual(system, WHOLE_WRITE_SYSTEM)
+            self.assertEqual(system, ORDERED_REPAIR_SYSTEM)
             self.assertNotIn('sequence', payload)
             self.assertEqual(payload['units'][0]['text'], packed['text'])
-            return self.whole(packed)
+            self.assertEqual(payload['units'][0]['ordered_sequence'],slots['sequence'])
+            self.assertEqual(payload['units'][0]['ordered_editable_spans'],slots['editable'])
+            self.assertEqual(payload['units'][0]['requested_ids'],list(slots['editable']))
+            return json.dumps({'id':'a','segments':rows})
         with tempfile.TemporaryDirectory() as tmp:
             run_units([unit], call, Path(tmp), 'battery')
             state = json.loads((Path(tmp) / 'workflow.json').read_text(encoding='utf-8'))
             record = state['units']['a']
             self.assertEqual(budget_used(record, 'writer'), 2)
             self.assertEqual(budget_used(record, 'reviewer'), 1)
-            self.assertEqual([row[0] for row in seen if row[2] == 'writer'], [WHOLE_WRITE_SYSTEM, WHOLE_WRITE_SYSTEM])
+            self.assertEqual([row[0] for row in seen if row[2] == 'writer'], [WHOLE_WRITE_SYSTEM, ORDERED_REPAIR_SYSTEM])
             run_units([unit], lambda *args: self.fail('accepted unit resent'), Path(tmp), 'battery')
 
     def test_unknown_slot_does_not_discard_valid_requested_spans(self):
