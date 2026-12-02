@@ -39,6 +39,7 @@ def configure_free_api(env_file,transport_root):
                (api.health_path,api.weekly_accounts.path,api.allowance_metadata.path)):
         raise ValueError('Preserve the existing shared account-health, weekly-cycle and allowance ledgers')
     api.transport_retry_root=Path(transport_root).resolve();api.transport_retry_cap=24
+    api.max_tokens=max(api.max_tokens,8000)  # intact multi-paragraph delta, not a fragmentary rewrite
     api.preferred_provider='primary'
     return api
 

@@ -176,7 +176,9 @@ class IncrementalRevisionTests(unittest.TestCase):
                     if len(global_calls) == 1:
                         result.update(accepted=False, issues=['Missing qualification.'],
                             repair_targets=[{'id': 'expansion', 'quoted_text': 'Expanded comparison',
-                                             'issue': 'Add the actual source qualification.'}])
+                                             'issue': 'Add the actual source qualification.'},
+                                            {'id':'expansion','quoted_text':'comparison',
+                                             'issue':'Clarify this same comparison in the same repair.'}])
                         result['checks']['integration_consistent'] = False
                 return json.dumps(result)
             result = scope.run(call)
