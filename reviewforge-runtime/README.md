@@ -1,5 +1,16 @@
 # ReviewForge — Windows local autonomous academic review editor
 
+For current prepared manuscript tasks, use the [one-command PowerShell entry](README_POWERSHELL_ZH.md):
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Run-ReviewForge.ps1 -JobDirectory "D:\Research\ReviewJob"
+```
+
+It verifies completed artifacts without another model call, or resumes the same
+source-bound workflow and its original budgets in the background. Missing inputs
+never select a legacy reconstruction route. The older quick start below is for
+legacy workspaces, not the current incremental bilingual delivery route.
+
 ## Checkpointed LaTeX translation
 
 The LaTeX delivery routes use checkpointed complete-unit English-to-Chinese

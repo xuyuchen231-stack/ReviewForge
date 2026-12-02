@@ -1,12 +1,13 @@
 param(
  [Parameter(Mandatory=$true)][string]$JobDirectory,
  [Parameter(Mandatory=$true)][string]$WorkerScript,
- [string]$Python='C:\Users\10078\AppData\Local\Programs\Python\Python310\python.exe'
+ [string]$Python='C:\Users\10078\AppData\Local\Programs\Python\Python310\python.exe',
+ [string]$SupervisorScript=''
 )
 $ErrorActionPreference='Stop'
 $jobPath=(Resolve-Path -LiteralPath $JobDirectory).Path
 $workerPath=(Resolve-Path -LiteralPath $WorkerScript).Path
-$supervisorPath=Join-Path $PSScriptRoot 'background_worker.py'
+$supervisorPath=if ($SupervisorScript) { (Resolve-Path -LiteralPath $SupervisorScript).Path } else { Join-Path $PSScriptRoot 'background_worker.py' }
 $hasher=[System.Security.Cryptography.SHA256]::Create()
 $suffix=([BitConverter]::ToString($hasher.ComputeHash([Text.Encoding]::UTF8.GetBytes($jobPath)))).Replace('-','').Substring(0,16)
 $taskName='ReviewForge-Background-'+$suffix

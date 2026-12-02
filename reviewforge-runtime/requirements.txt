@@ -1,1 +1,2 @@
-# Standard-library only; Python 3.10+
+# Python 3.10+. Required for verified PDF inspection and portable export.
+PyMuPDF

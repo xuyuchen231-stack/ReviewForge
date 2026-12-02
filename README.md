@@ -1,4 +1,6 @@
-> Update 2026-10-24: [v4.2 whole-subsection critical synthesis](reviewforge-runtime/README_SYNTHESIS_ZH.md): argument plans, field-level study comparisons, sample calibration and passage-based depth reviews. This is a separate candidate workflow; legacy v4 resume remains supported.
+> Current prepared-task entry: [one-command PowerShell launch and checkpoint continuation](reviewforge-runtime/README_POWERSHELL_ZH.md). Completed artifacts are verified without a new API request; unfinished tasks keep their original scientific, translation and usage ledgers.
+>
+> Legacy candidate workflow: [v4.2 whole-subsection critical synthesis](reviewforge-runtime/README_SYNTHESIS_ZH.md). Existing v4 workspaces remain supported; they are not an automatic fallback for current incremental tasks.
 
 # ReviewForge
 

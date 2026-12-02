@@ -85,6 +85,49 @@ def run_authorized_clarification(scope,manifest,api):
     return clarification.run(clarification.checkpoint_sender(api))
 
 
+def job_worker_lock(job,manifest,_seen=None):
+    """An upgraded launcher shares the predecessor's actual worker lock."""
+    predecessor=manifest.get('continuation_of')
+    if not predecessor:
+        if manifest.get('worker_lock_path'):
+            raise ValueError('An alternate worker lock requires a bound predecessor')
+        return Path(job).resolve().parent/'literature_revision_worker.lock'
+    original=Path(predecessor['job_manifest']).resolve()
+    seen=set() if _seen is None else set(_seen)
+    if original in seen or len(seen)>=32:raise ValueError('Cyclic continuation predecessor')
+    seen.add(original)
+    if (file_sha(original)!=predecessor['sha256']
+            or read(original).get('scope_binding')!=manifest.get('scope_binding')):
+        raise ValueError('Continuation predecessor or scope binding changed')
+    expected=job_worker_lock(original.parent,read(original),seen)
+    if Path(manifest.get('worker_lock_path','')).resolve()!=expected:
+        raise ValueError('A continuation cannot replace the original worker lock')
+    return expected
+
+
+def job_delivery_path(job,manifest,scope):
+    """Reuse the same native delivery and its cumulative translation budgets."""
+    existing=manifest.get('existing_delivery_directory')
+    destination=manifest.get('delivery_directory')
+    if not existing and not destination:return Path(job).resolve()/'delivery'
+    from revision_delivery import RevisionDelivery
+    path=Path(existing or destination).resolve()
+    if not existing:
+        job_worker_lock(job,manifest)
+        predecessor=Path(manifest['continuation_of']['job_manifest']).resolve()
+        original=read(predecessor)
+        allowed=Path(original.get('existing_delivery_directory') or original.get('delivery_directory') or predecessor.parent/'delivery').resolve()
+        if path!=allowed:raise ValueError('A continuation cannot create a different delivery workspace')
+        if not (path/'manifest.json').is_file():return path
+    if existing and file_sha(path/'manifest.json')!=manifest.get('existing_delivery_manifest_sha256'):
+        raise ValueError('Existing delivery manifest changed')
+    delivery=RevisionDelivery(path)
+    if (delivery.manifest['scope_binding']!=scope.manifest['scope_binding']
+            or Path(delivery.manifest['scope_directory']).resolve()!=scope.directory):
+        raise ValueError('Existing delivery belongs to a different scientific scope')
+    return path
+
+
 def execute_job(job):
     from autonomous_review import RunLock
     from revision_delivery import prepare_delivery,RevisionDelivery
@@ -94,11 +137,14 @@ def execute_job(job):
         raise ValueError('Frozen runtime changed; preserve this job and prepare a new continuation phase on the same scope')
     for row in manifest['inputs'].values():
         if file_sha(row['path'])!=row['sha256']:raise ValueError('Bound revision delivery input changed')
-    scope=RevisionScope(manifest['scope_directory'])
-    if (scope.manifest['scope_binding']!=manifest['scope_binding'] or
-            file_sha(scope.directory/'manifest.json')!=manifest['scope_manifest_sha256']):
-        raise ValueError('Job scope binding changed')
-    with RunLock(job.parent/'literature_revision_worker.lock'):
+    with RunLock(job_worker_lock(job,manifest)):
+        # Mutable counters/checkpoints are read only after the original worker
+        # lock is held, including when an older worker just finished.
+        scope=RevisionScope(manifest['scope_directory'])
+        if (scope.manifest['scope_binding']!=manifest['scope_binding'] or
+                file_sha(scope.directory/'manifest.json')!=manifest['scope_manifest_sha256']):
+            raise ValueError('Job scope binding changed')
+        delivery_path=job_delivery_path(job,manifest,scope)
         started=time.time();journal=Path(scope.manifest['transport_root'])/'requests.jsonl'
         before=journal.read_bytes() if journal.is_file() else b''
         baseline={'started_epoch':started,'journal_prefix_bytes':len(before),
@@ -127,7 +173,6 @@ def execute_job(job):
                     status('NEEDS_ATTENTION',unresolved=result.get('unresolved',[]));return result
             scope=RevisionScope(scope.directory)
             status('TRANSLATING_GENUINE_CHANGES')
-            delivery_path=job/'delivery'
             if (delivery_path/'manifest.json').is_file():delivery=RevisionDelivery(delivery_path)
             else:
                 assets=read(manifest['inputs']['assets']['path'])
