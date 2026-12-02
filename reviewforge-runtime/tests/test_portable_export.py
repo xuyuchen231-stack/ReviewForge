@@ -81,5 +81,17 @@ class PortableExportTests(unittest.TestCase):
             self.assertTrue(proof.exists())
             self.assertFalse((root/'native.aux').exists())
 
+    def test_explicit_hashed_figure_sources_are_portable_but_private_files_are_not(self):
+        from portable_export import copy_explicit_extras,sha
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);project=root/'project';project.mkdir()
+            script=root/'figure_sources/build.py';script.parent.mkdir();script.write_text('print("Rebuild sourced figure")')
+            names=copy_explicit_extras(root,project,{'figure_sources/build.py':sha(script)})
+            self.assertEqual(names,['figure_sources/build.py'])
+            self.assertEqual((project/'figure_sources/build.py').read_bytes(),script.read_bytes())
+            for bad in ['../private.py','.env','logs/requests.jsonl']:
+                with self.assertRaises(ValueError):copy_explicit_extras(root,project,{bad:'0'*64})
+            with self.assertRaises(ValueError):copy_explicit_extras(root,project,{'figure_sources/build.py':'0'*64})
+
 
 if __name__=='__main__':unittest.main()

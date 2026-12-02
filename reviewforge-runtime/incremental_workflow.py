@@ -1,0 +1,134 @@
+"""Checkpointed literature revision through translation and actual clean export.
+
+Preparation performs no provider request. Execution consumes only the existing
+revision/translation reservations and the shared physical journal. Run this CLI
+under background_worker/Task Scheduler to survive a disconnected chat client.
+"""
+import argparse,hashlib,json,os,time,traceback
+from pathlib import Path
+
+from reviewforge import CompatibleAPI,atomic_json,file_io_path,load_env
+from incremental_revision import RevisionScope,prepare_revision,file_sha,read,_put
+
+
+def runtime_fingerprint(directory):
+    directory=Path(directory).resolve()
+    return {p.name:file_sha(p) for p in sorted(directory.glob('*.py'))}
+
+
+def configure_free_api(env_file,transport_root):
+    """Keep secrets local; construct ONLY the configured free primary route."""
+    from account_cycles import is_tokenharbor_free
+    load_env(Path(env_file))
+    os.environ.update(RF_TOKENHARBOR_ALLOW_PAID_FALLBACK='0',RF_TOKENHARBOR_PRIME_ACCOUNTS='0',
+        RF_BILINGUAL_PROVIDER_POLICY='free-only',RF_TRANSLATION_PIPELINE='bounded',
+        RF_MODEL_REQUEST_ROOT=str(transport_root))
+    class FreeRevisionAPI(CompatibleAPI):
+        def chat(self,system,user,role='writer'):
+            models=[self.model,self.reviewer_model,self.fallback_model,getattr(self,'request_model',None)]
+            if self.providers or not all(is_tokenharbor_free(self.base,m) for m in models if m):
+                raise ValueError('Only the configured TokenHarbor free route is authorized')
+            # Native checkpoint_call owns TransportTracker. Do not replace its
+            # existing retry binding with a new per-attempt tracker here.
+            return super().chat(system,user,role=role)
+    api=FreeRevisionAPI(config=dict(os.environ))
+    if not all(is_tokenharbor_free(api.base,m) for m in (api.model,api.reviewer_model,api.fallback_model)):
+        raise ValueError('Primary route must use TokenHarbor free models')
+    shared=Path.home()/'.reviewforge'
+    if not all(path.resolve().is_relative_to(shared.resolve()) for path in
+               (api.health_path,api.weekly_accounts.path,api.allowance_metadata.path)):
+        raise ValueError('Preserve the existing shared account-health, weekly-cycle and allowance ledgers')
+    api.transport_retry_root=Path(transport_root).resolve();api.transport_retry_cap=24
+    api.preferred_provider='primary'
+    return api
+
+
+def prepare_job(job,run,authorization,plan,evidence,bibliography,literature,assets,env_file):
+    scope=prepare_revision(run,authorization,plan,evidence)
+    job=Path(job).resolve();job.mkdir(parents=True,exist_ok=True)
+    inputs={name:{'path':str(Path(path).resolve()),'sha256':file_sha(path)} for name,path in
+            [('bibliography',bibliography),('literature',literature),('assets',assets)]}
+    manifest={'version':1,'scope_directory':str(scope.directory),'scope_binding':scope.manifest['scope_binding'],
+        'scope_manifest_sha256':file_sha(scope.directory/'manifest.json'),'inputs':inputs,
+        'env_file':str(Path(env_file).resolve()),'runtime_files':runtime_fingerprint(Path(__file__).parent),
+        'parent_modified':False,'paid_models':False,'shutdown':False,'email':False}
+    _put(job/'job.json',json.dumps(manifest,ensure_ascii=False,indent=2).encode('utf-8'))
+    return {'status':'PREPARED_NO_API','scope':str(scope.directory),'job':str(job)}
+
+
+def execute_job(job):
+    from autonomous_review import RunLock
+    from revision_delivery import prepare_delivery,RevisionDelivery
+    from request_accounting import usage_summary
+    job=Path(job).resolve();manifest=read(job/'job.json')
+    if runtime_fingerprint(Path(__file__).parent)!=manifest['runtime_files']:
+        raise ValueError('Frozen runtime changed; preserve this job and prepare a new continuation phase on the same scope')
+    for row in manifest['inputs'].values():
+        if file_sha(row['path'])!=row['sha256']:raise ValueError('Bound revision delivery input changed')
+    scope=RevisionScope(manifest['scope_directory'])
+    if (scope.manifest['scope_binding']!=manifest['scope_binding'] or
+            file_sha(scope.directory/'manifest.json')!=manifest['scope_manifest_sha256']):
+        raise ValueError('Job scope binding changed')
+    with RunLock(job.parent/'literature_revision_worker.lock'):
+        started=time.time();journal=Path(scope.manifest['transport_root'])/'requests.jsonl'
+        before=journal.read_bytes() if journal.is_file() else b''
+        baseline={'started_epoch':started,'journal_prefix_bytes':len(before),
+            'journal_prefix_sha256':hashlib.sha256(before).hexdigest(),'usage':usage_summary(journal)}
+        # Keep every visit's accounting. A new phase never overwrites old costs.
+        visits=job/'visits';visits.mkdir(exist_ok=True)
+        number=len(list(visits.glob('*.json')))+1;visit=visits/('%04d.json'%number)
+        atomic_json(visit,baseline)
+        def status(stage,**fields):
+            atomic_json(job/'status.json',dict(status=stage,worker_pid=os.getpid(),started_epoch=started,
+                observed_epoch=time.time(),scope=str(scope.directory),shutdown=False,email_sent=False,**fields))
+        api=configure_free_api(manifest['env_file'],scope.manifest['transport_root'])
+        status('REVIEWING_CHANGED_PASSAGES')
+        try:
+            if scope.state['status']!='model_review_passed':
+                result=scope.run(scope.checkpoint_sender(api),repair=True,batch_size=3)
+                atomic_json(job/'scientific_result.json',result)
+                if result['status']!='model_review_passed':
+                    status('NEEDS_ATTENTION',unresolved=result.get('unresolved',[]));return result
+            scope=RevisionScope(scope.directory)
+            status('TRANSLATING_GENUINE_CHANGES')
+            delivery_path=job/'delivery'
+            if (delivery_path/'manifest.json').is_file():delivery=RevisionDelivery(delivery_path)
+            else:
+                assets=read(manifest['inputs']['assets']['path'])
+                delivery=prepare_delivery(scope.directory,manifest['inputs']['bibliography']['path'],
+                    manifest['inputs']['literature']['path'],directory=delivery_path,
+                    assets=assets['assets'],figure_pairs=assets.get('figure_pairs'))
+            translated=delivery.translate(delivery.sender(api));atomic_json(job/'translation_result.json',translated)
+            status('COMPILING_BILINGUAL_AND_OVERLEAF')
+            exported=delivery.export();atomic_json(job/'export_result.json',exported)
+            status('AWAITING_ACTUAL_PAGE_INSPECTION',delivery=str(delivery.directory),elapsed_seconds=time.time()-started)
+            return {'status':'AWAITING_ACTUAL_PAGE_INSPECTION','delivery':str(delivery.directory),'export':exported}
+        except Exception as exc:
+            # Do not serialize provider error bodies, prompts or credentials.
+            frames=[{'file':Path(f.filename).name,'line':f.lineno,'function':f.name}
+                    for f in traceback.extract_tb(exc.__traceback__)]
+            atomic_json(job/'failure.json',{'error_type':type(exc).__name__,'frames':frames,'epoch':time.time()})
+            status('NEEDS_ATTENTION',error_type=type(exc).__name__)
+            raise
+        finally:
+            raw=journal.read_bytes() if journal.is_file() else b''
+            if hashlib.sha256(raw[:len(before)]).hexdigest()!=baseline['journal_prefix_sha256']:
+                raise ValueError('Shared physical journal history changed')
+            suffix=job/('visit_%04d_physical_suffix.jsonl'%number);suffix.write_bytes(raw[len(before):])
+            baseline.update(ended_epoch=time.time(),elapsed_seconds=time.time()-started,
+                new_physical_usage=usage_summary(suffix),cumulative_physical_usage=usage_summary(journal),
+                parent_preserved=RevisionScope(scope.directory).verify())
+            atomic_json(visit,baseline)
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__);sub=p.add_subparsers(dest='command',required=True)
+    prep=sub.add_parser('prepare')
+    for name in ('job','run','authorization','plan','evidence','bibliography','literature','assets','env_file'):
+        prep.add_argument('--'+name.replace('_','-'),required=True)
+    work=sub.add_parser('run');work.add_argument('--job',required=True)
+    args=vars(p.parse_args());command=args.pop('command')
+    result=prepare_job(**args) if command=='prepare' else execute_job(**args)
+    print(json.dumps(result,ensure_ascii=True))
+
+if __name__=='__main__':main()

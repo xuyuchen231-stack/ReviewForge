@@ -283,14 +283,24 @@ def journaled_transport_root(api,state):
     models=[getattr(api,key,None) for key in ('model','reviewer_model','fallback_model')]
     if getattr(api,'request_model',None):models.append(api.request_model)
     root=getattr(api,'transport_retry_root',None)
+    revision=state.get('revision_scope')
+    if revision:
+        from incremental_revision import RevisionScope
+        bound=RevisionScope(revision['directory'])
+        if (bound.state.get('revision_scope')!=revision or not isinstance(root,(str,os.PathLike))
+                or Path(root).resolve()!=Path(bound.manifest['transport_root'])):
+            raise ValueError('Revision journaled transport capability changed')
     if (cap!=24 or not isinstance(api,CompatibleAPI) or not state.get('active_execution_lease')
-            or not state.get('strict_resume_budget') or getattr(api,'providers',[])
+            or not (state.get('strict_resume_budget') or revision) or getattr(api,'providers',[])
             or not all(is_tokenharbor_free(getattr(api,'base',''),model) for model in models)
             or not isinstance(root,(str,os.PathLike))):
         raise ValueError('Original journaled free transport budget capability is invalid')
     return Path(root).resolve()
 
 def checkpoint_call(api,state,path,system,payload,role,existing_reservation_sequence=None,existing_reservation_proof=None):
+    if state.get('revision_scope'):
+        from incremental_revision import validate_checkpoint_scope
+        validate_checkpoint_scope(state,path,payload,role,getattr(api,'transport_retry_root',None))
     budget=effective_deadline(state,work=state.get('phase')!='delivery')
     delivery_limit=state.get('delivery_request_deadline',budget)
     budget=min(budget,budget if delivery_limit is None else delivery_limit)
@@ -358,11 +368,11 @@ def checkpoint_call(api,state,path,system,payload,role,existing_reservation_sequ
             physical=tracker.state()
             if physical['total']>=24 or physical['chargeable_or_unknown']>=3:
                 raise InputBudgetExceeded('Original physical transport budget exhausted before another send')
-        if state.get('strict_resume_budget'):
+        if state.get('strict_resume_budget') or state.get('revision_scope'):
             if hasattr(api,'refresh_allowance_metadata'):
                 api.refresh_allowance_metadata(deadline=min(budget,time.time()+60),stale_only=True)
             if hasattr(api,'transport_admission'):api.transport_admission()
-            if reservation_sequence is None:
+            if reservation_sequence is None and state.get('strict_resume_budget'):
                 from strict_resume import reserve_request
                 reservation_sequence=reserve_request(state,path,role,payload)
         state['requests_attempted']=state.get('requests_attempted',0)+1
@@ -384,7 +394,7 @@ def checkpoint_call(api,state,path,system,payload,role,existing_reservation_sequ
         atomic_json(path,state)
         print('Provider cooldown; respecting saved wait before the same request.',flush=True)
     from provider_wait import call_with_provider_wait
-    try:result=call_with_provider_wait(send_once,deadline=budget,on_wait=provider_wait,retry_state=retry_state,retry_ready=getattr(api,'allowed_rate_retry_ready',None),max_rate_limit_dispatches=24 if transport_root is not None else 3,allow_network_wait=transport_root is not None and state.get('phase')=='delivery' and 'translation_request' in payload)
+    try:result=call_with_provider_wait(send_once,deadline=budget,on_wait=provider_wait,retry_state=retry_state,retry_ready=getattr(api,'allowed_rate_retry_ready',None),max_rate_limit_dispatches=24 if transport_root is not None else 3,allow_network_wait=transport_root is not None and (bool(state.get('revision_scope')) or state.get('phase')=='delivery' and 'translation_request' in payload))
     except ProviderCooldown as exc:
         from strict_resume import mark_cooldown_dispatch
         # A later zero-send cooldown cannot refund an earlier real send, and
@@ -402,6 +412,10 @@ def checkpoint_call(api,state,path,system,payload,role,existing_reservation_sequ
     response_folder=Path(path).parent/'api_responses';response_folder.mkdir(exist_ok=True)
     response_file=response_folder/('%06d.txt'%state['requests_attempted']);response_file.write_text(result,encoding='utf-8')
     state['last_response_file']=str(response_file.relative_to(Path(path).parent));state['last_finish_reason']=getattr(api,'last_finish_reason',None)
+    if state.get('revision_scope') and payload.get('revision_request_binding'):
+        state['last_revision_response']={'request_binding':payload['revision_request_binding'],
+            'file':state['last_response_file'],'sha256':digest(result),
+            'finish_reason':state['last_finish_reason']}
     state['calls']=state.get('calls',0)+1;state['last_response']=time.time()
     if not preparation and role=='writer' and 'body' in payload and result.strip() and getattr(api,'last_finish_reason',None)!='length':
         state['consecutive_provider_failures']=0 # Complete writing returns end an outage; structured preparation must still validate.

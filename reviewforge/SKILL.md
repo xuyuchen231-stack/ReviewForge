@@ -9,6 +9,56 @@ Use this skill for scientific review articles. Preserve scientific meaning and t
 
 ## Acceptance for final-only manuscript tasks
 
+### Default review-delivery contract for this workflow
+
+Unless the user explicitly replaces a requirement, deliver a scientific review
+with **at least 60 distinct relevant works actually cited in the manuscript**.
+Resolve DOI/publication identities and integrate them into the reasoning. A long
+bibliography, metadata candidate bank, repeated records of the same study, or
+unexplained citation clusters do not satisfy this requirement. Read the original
+materials for the claims used, retain access limits and distinguish direct
+fermentation evidence from necessary adjacent methods.
+
+The Abstract must be **one concise paragraph in each language**. For English,
+target roughly 120–160 words and keep it within 180 words unless the user names
+a different journal limit. There is no minimum-length padding rule. State the
+question, scope, main synthesis and boundary; put case-by-case comparisons in the
+body. Do not let repair or review append additional abstract paragraphs.
+
+Use **LaTeX mathematical notation** in the body, table cells, captions and all
+figure labels/equations. Keep editable TeX/math-label source and vector exports;
+do not imitate mathematical formatting with plain-text superscripts or a
+screenshot of an equation. Formula syntax and rendering do not establish
+mathematical correctness: retain the source and dimensional checks.
+
+Keep figures and tables compact at the actual inclusion size. Prefer a single
+column when the evidence is readable; reflow dense diagrams rather than shrinking
+text. Aim for 7.5–8 pt labels, retain at least the 6.5 pt ordinary-label floor,
+and inspect subscripts, axes, legends and table cells at final size. A full-width
+plate usually should fit within about 95 mm body height; justify exceptions by
+the evidence rather than reserving an entire page for a simple diagram. Captions
+identify the plotted question, variables and source briefly; interpretation belongs
+in the body. Never omit data or critical qualifications to meet a size target.
+
+Before a substantial revision, inspect several relevant published reviews and
+record how their scientific questions determine section order and comparisons.
+Use that reasoning to consolidate unnecessary microheadings; do not copy a
+paper-by-paper catalogue or treat another review's headings as journal rules.
+
+For an existing manuscript, revise and rerun **incrementally**. Preserve accepted
+unchanged paragraphs, primary evidence, translations and builds by exact hashes.
+Review changed/new claims and the resulting coherence; do not restart the original
+seven-chapter reconstruction. Keep earlier usage, attempts, rejections and budget
+records immutable. A genuinely authorized expansion has an appended, source-bound
+revision scope; it is not permission to rename unchanged rejected text for more
+retries. Record real elapsed time and provider tokens for the added work and the
+cumulative campaign separately.
+
+For a substantial evidence expansion of a completed bilingual review, use
+`references/incremental-literature-revision.md` and the formal
+`incremental_workflow.py` route. Reuse the original accepted work; do not route
+that request through a fresh manuscript reconstruction or an editorial preview.
+
 Record the user's requested layout, compiler, languages, minimum compiled pages,
 minimum reference count and evidence requirements before choosing the runtime route.
 For final-only requests, a reading-copy status, API review verdict, successful

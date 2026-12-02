@@ -21,8 +21,16 @@ def encode_model_payload(payload):
     return json.dumps(payload,ensure_ascii=False,separators=(',',':'))
 
 
+def file_io_path(path):
+    """Keep public identities normal; use Win32 extended paths only for I/O."""
+    value = str(Path(path).absolute())
+    if os.name == 'nt' and not value.startswith('\\\\?\\'):
+        value = '\\\\?\\UNC\\' + value[2:] if value.startswith('\\\\') else '\\\\?\\' + value
+    return Path(value)
+
+
 def atomic_json(path, obj):
-    path = Path(path)
+    path = file_io_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     # One private temporary file per writer; readers may briefly hold the
     # destination open without Windows FILE_SHARE_DELETE permission.

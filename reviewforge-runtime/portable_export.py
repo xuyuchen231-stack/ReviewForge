@@ -264,7 +264,23 @@ def verified_cache(folder,binding):
     return dict(receipt,cache_reused=True)
 
 
-def package_bilingual(directory,output=None,font_root=None):
+def copy_explicit_extras(root,project,extras):
+    """Copy only explicitly hash-bound, portable editable scientific assets."""
+    root,project=Path(root).resolve(),Path(project).resolve();copied=[]
+    allowed={'.py','.csv','.json','.md','.txt','.pdf','.svg','.tex','.bib'}
+    for name,expected in (extras or {}).items():
+        relative=Path(name);source=(root/relative).resolve();target=(project/relative).resolve()
+        if (relative.is_absolute() or '..' in relative.parts or not source.is_relative_to(root)
+                or not target.is_relative_to(project) or any(part.startswith('.') for part in relative.parts)
+                or relative.suffix.lower() not in allowed or not source.is_file()
+                or sha(source)!=expected):
+            raise ValueError('Invalid, private or changed explicit figure-source dependency')
+        if target.exists() and sha(target)!=expected:raise ValueError('Extra dependency conflicts with compiled source')
+        target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(source,target);copied.append(relative.as_posix())
+    return sorted(copied)
+
+
+def package_bilingual(directory,output=None,font_root=None,extras=None):
     """Create/cache a separate technical candidate; preserve native run outputs."""
     from autonomous_review import RunLock
     root=Path(directory).resolve();target=Path(output or root/'portable_exports').resolve()
@@ -286,6 +302,7 @@ def package_bilingual(directory,output=None,font_root=None):
         project=Path(tmp)/'overleaf';project.mkdir()
         for name,text in source_text.items():(project/name).write_bytes(text.encode('utf-8'))
         builtins=copy_dependencies(root,project,source_text)
+        editable_extras=copy_explicit_extras(root,project,extras)
         # Local packages retain their adjacent public license/source notices.
         if (project/'cuted.sty').exists() and (root/'tex_support').is_dir():
             for name in ('cuted.dtx','sttools.ins','README.md'):
@@ -300,7 +317,7 @@ def package_bilingual(directory,output=None,font_root=None):
     project=folder/'overleaf';evidence=folder/'verification';evidence.mkdir()
     try:
         bundle_portable_fonts(project,fonts)
-        (project/'README.md').write_text('# Bilingual Overleaf source\n\nCompiler: XeLaTeX. Select review_en.tex or review_zh.tex as the main document. Both sources have identical native document-body bytes; only portable font declarations were substituted. Original licenses accompany unchanged free fonts. Only referenced dependencies are exported.\n\nClean compilation and measured columns are technical checks. Inspect both compiled PDFs; no scientific, translation, author or visual approval is created by packaging.\n',encoding='utf-8')
+        (project/'README.md').write_text('# Bilingual Overleaf source\n\nCompiler: XeLaTeX. Select review_en.tex or review_zh.tex as the main document. Both sources have identical native document-body bytes; only portable font declarations were substituted. Original licenses accompany unchanged free fonts. Referenced dependencies and explicitly hash-bound editable scientific assets are exported.\n\nClean compilation and measured columns are technical checks. Inspect both compiled PDFs; no scientific, translation, author or visual approval is created by packaging.\n',encoding='utf-8')
         inventory={p.relative_to(project).as_posix():sha(p) for p in sorted(project.rglob('*')) if p.is_file()}
         atomic_json(project/'SOURCE_MANIFEST.json',{'native_source_sha256':hashes,'body_bytes_identical':True,'font_preamble_changes':changes,'files_sha256':inventory})
         env=dict(os.environ,MIKTEX_ENABLE_INSTALLER='0')
@@ -315,7 +332,7 @@ def package_bilingual(directory,output=None,font_root=None):
             'directory':str(folder),'project':str(project),'zip':str(archive),'archive_sha256':sha(archive),
             'native_source_sha256':hashes,'body_bytes_identical':True,'clean_builds':builds,'outputs':outputs,
             'translation_source_binding':'MATCHED_NATIVE_PROVENANCE' if provenance is not None else 'NOT_PROVIDED_NO_TRANSLATION_APPROVAL',
-            'builtin_dependencies':builtins,'font_preamble_changes':changes,'cache_reused':False,
+            'builtin_dependencies':builtins,'editable_scientific_assets':editable_extras,'font_preamble_changes':changes,'cache_reused':False,
             'api_calls':0,'scientific_or_translation_approval_created':False,'visual_status':'PENDING'}
         atomic_json(folder/'packaging_verification.json',receipt)
         return receipt

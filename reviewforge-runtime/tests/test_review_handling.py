@@ -183,7 +183,7 @@ class AbstractRole(unittest.TestCase):
         abstract = synthesis.depth_contract('\\section*{Abstract}\nA supported overview.',
                                             {'kind': 'core', 'heading': '\\section*{Abstract}'}, rows)
         self.assertEqual(abstract['rhetorical_role'], 'abstract')
-        self.assertEqual(abstract['suggested_english_words'], [150, 220])
+        self.assertEqual(abstract['suggested_english_words'], [120, 160])
         self.assertFalse(abstract['length_is_acceptance_gate'])
         self.assertEqual(set(abstract['summary_functions']), {'question', 'scope', 'evidence', 'conclusions'})
         normal = synthesis.depth_contract('\\section{Rate learning}\nA supported argument.',
@@ -192,8 +192,10 @@ class AbstractRole(unittest.TestCase):
 
     def test_abstract_prompts_retain_science_and_exact_review_evidence(self):
         writer, reviewer = synthesis.role_prompts('\\section*{Abstract}')
-        self.assertIn('150', writer)
-        self.assertIn('220', writer)
+        self.assertIn('120', writer)
+        self.assertIn('160', writer)
+        self.assertIn('180', writer)
+        self.assertIn('ONE coherent prose paragraph', writer)
         self.assertIn('actual supplied evidence', writer)
         self.assertIn('preserve', writer.lower())
         self.assertIn('passage_ids', reviewer)
