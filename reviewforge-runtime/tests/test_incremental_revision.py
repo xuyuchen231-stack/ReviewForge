@@ -282,6 +282,45 @@ class IncrementalRevisionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'exact reserved'):
                 validate_checkpoint_scope(scope.state,scope.path,payload,'reviewer')
 
+    def test_pure_figure_review_has_zero_prose_options_and_needs_no_format_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);run,auth,plan_path,evidence=self.fixture(root)
+            plan=json.loads(plan_path.read_text())
+            plan['targets'][0]['after']=r'\begin{figure}\includegraphics{new.pdf}\caption{Sourced comparison \cite{new}.}\label{fig:new}\end{figure}'
+            atomic_json(plan_path,plan);authorization=json.loads(auth.read_text());authorization['plan_sha256']=file_sha(plan_path);atomic_json(auth,authorization)
+            scope=prepare_revision(run,auth,plan_path,evidence)
+            result=scope.run(self.review)
+            self.assertEqual(result['status'],'model_review_passed')
+            self.assertEqual(scope.used('expansion','reviewer'),1)
+
+    def test_saved_positive_figure_parser_recovery_preserves_two_spent_reviews(self):
+        from unittest.mock import patch
+        for scientific_pass in (True,False):
+            with self.subTest(scientific_pass=scientific_pass),tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp);run,auth,plan_path,evidence=self.fixture(root)
+                plan=json.loads(plan_path.read_text());plan['targets'][0]['after']=r'\begin{figure}\caption{Comparison \cite{new}.}\end{figure}'
+                atomic_json(plan_path,plan);authorization=json.loads(auth.read_text());authorization['plan_sha256']=file_sha(plan_path);atomic_json(auth,authorization)
+                scope=prepare_revision(run,auth,plan_path,evidence)
+                def original(system,payload,role):
+                    data=json.loads(self.review(system,payload,role))
+                    if not scientific_pass:
+                        data['units'][0].update(accepted=False,issues=['Unsupported curve.'])
+                    return json.dumps(data)
+                with patch('incremental_revision.review_errors',side_effect=ValueError('Paragraph review mapping required')):
+                    scope.run(original)
+                before=copy.deepcopy(scope.state['revision_targets']['expansion'])
+                seen=[]
+                def only_global(system,payload,role):
+                    seen.append(payload['review_kind']);return self.review(system,payload,role)
+                result=RevisionScope(scope.directory).run(only_global)
+                restored=RevisionScope(scope.directory)
+                self.assertEqual(restored.used('expansion','reviewer'),2)
+                self.assertEqual(restored.state['revision_targets']['expansion']['history'][:2],before['history'])
+                if scientific_pass:
+                    self.assertEqual(result['status'],'model_review_passed');self.assertEqual(seen,['delta_consistency'])
+                else:
+                    self.assertEqual(result['status'],'needs_attention');self.assertEqual(seen,[])
+
     def test_parent_tamper_is_refused_before_any_callback(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

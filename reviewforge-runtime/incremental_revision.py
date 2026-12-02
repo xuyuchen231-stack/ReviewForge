@@ -45,6 +45,19 @@ def normalized(text):
     return re.sub(r'\s+', ' ', text).strip()
 
 
+def review_errors(candidate, report):
+    if (type(report.get('accepted')) is not bool or not isinstance(report.get('issues'), list)
+            or any(not isinstance(issue, str) for issue in report['issues'])
+            or not isinstance(report.get('checks'), dict)
+            or any(type(report['checks'].get(key)) is not bool for key in CHECKS)):
+        raise ValueError('Review needs an explicit Boolean verdict and all four checks')
+    if paragraph_options(candidate):
+        return validate_paragraph_review(candidate, report)
+    if report.get('paragraph_review') != []:
+        raise ValueError('A figure, equation-only target or deletion has no prose paragraph IDs')
+    return []
+
+
 def _put(path, raw):
     """Immutable artifacts are created exclusively, never replaced on resume."""
     path = file_io_path(path)
@@ -550,15 +563,7 @@ class RevisionScope:
             record = self.state['revision_targets'][identifier]
             errors = []
             try:
-                if (type(report.get('accepted')) is not bool or not isinstance(report.get('issues'), list)
-                        or any(not isinstance(issue, str) for issue in report['issues'])
-                        or not isinstance(report.get('checks'), dict)
-                        or any(type(report['checks'].get(key)) is not bool for key in CHECKS)):
-                    raise ValueError('Review needs an explicit Boolean verdict and all four checks')
-                if record['candidate'].strip():
-                    errors = validate_paragraph_review(record['candidate'], report)
-                elif report.get('paragraph_review') != []:
-                    raise ValueError('A deletion has no candidate paragraph IDs')
+                errors = review_errors(record['candidate'], report)
             except ValueError as exc:
                 errors = [str(exc)]
                 report['protocol_error'] = True
@@ -572,6 +577,48 @@ class RevisionScope:
             record['last_result'] = 'model_review_passed' if accepted else 'needs_revision'
         self.save()
 
+    def reconcile_returned_figure_protocol(self):
+        """Recover a local zero-paragraph parser fault, never reverse a rejection.
+
+        Only an already RETURNED, complete, source-bound positive figure review
+        with all scientific checks passing can qualify. Original errors, spent
+        reservations and counters remain; no provider is called by this method.
+        """
+        from response_helpers import parse_json_response
+        recovered=[]
+        for target in self.manifest['targets']:
+            identifier=target['id'];record=self.state['revision_targets'][identifier]
+            if record['accepted'] or paragraph_options(record['candidate']) or not re.search(r'\\begin\{figure\*?\}',record['candidate']):
+                continue
+            previous=record['history'][-1] if record['history'] else {}
+            if (not previous.get('protocol_error') or previous.get('candidate_sha256')!=record['candidate_sha256']
+                    or previous.get('review',{}).get('format_error')!='Paragraph review mapping required'):
+                continue
+            key=previous['binding'];request=read(self.directory/'requests'/(key+'.json'))
+            response=read(self.directory/'responses'/(key+'.json'))
+            if (self.state['revision_requests'][key]['status']!='RETURNED' or response.get('binding')!=key
+                    or response.get('text_sha256')!=sha(response.get('text','')) or response.get('finish_reason')=='length'):
+                raise ValueError('Figure parser recovery needs the exact complete returned response')
+            sent=[r for r in request['payload'].get('units',[]) if r.get('id')==identifier]
+            if len(sent)!=1 or sent[0].get('candidate')!=record['candidate']:
+                raise ValueError('Figure parser recovery candidate changed')
+            verdict=parse_json_response(response['text'])[0]
+            reports=[r for r in verdict.get('units',[]) if r.get('id')==identifier]
+            if len(reports)!=1:raise ValueError('Ambiguous actual figure verdict')
+            report=reports[0]
+            errors=review_errors(record['candidate'],report)
+            if (report.get('accepted') is not True or report.get('issues')!=[] or report.get('evidence_requests')
+                    or errors or any(report['checks'][key] is not True for key in CHECKS)):
+                continue
+            record['history'].append({'binding':key,'candidate_sha256':record['candidate_sha256'],
+                'review':report,'accepted':True,'protocol_error':False,'origin':'local_figure_protocol_revalidation',
+                'actual_response_sha256':file_sha(self.directory/'responses'/(key+'.json')),
+                'previous_validation_error':'Paragraph review mapping required','new_api_requests':0})
+            record.update(accepted=True,last_result='model_review_passed')
+            recovered.append(identifier)
+        if recovered:self.save()
+        return recovered
+
     def run(self, call, repair=True, batch_size=3):
         """Review initial supplied deltas once; repair only actual negative targets.
 
@@ -583,6 +630,7 @@ class RevisionScope:
         from response_helpers import parse_json_response
         with RunLock(file_io_path(self.directory / 'scope.lock')):
             self.verify()
+            self.reconcile_returned_figure_protocol()
             self.state['phase'] = 'revision'
             # A global finding can consume only the existing writer/reviewer
             # allowances of its explicitly quoted changed target. It does not
