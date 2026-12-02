@@ -580,8 +580,8 @@ class RevisionScope:
             record['last_result'] = 'model_review_passed' if accepted else 'needs_revision'
         self.save()
 
-    def reconcile_returned_figure_protocol(self):
-        """Recover a local zero-paragraph parser fault, never reverse a rejection.
+    def reconcile_returned_protocol_results(self):
+        """Recover a known local schema fault, never reverse a rejection.
 
         Only an already RETURNED, complete, source-bound positive figure review
         with all scientific checks passing can qualify. Original errors, spent
@@ -591,11 +591,15 @@ class RevisionScope:
         recovered=[]
         for target in self.manifest['targets']:
             identifier=target['id'];record=self.state['revision_targets'][identifier]
-            if record['accepted'] or paragraph_options(record['candidate']) or not re.search(r'\\begin\{figure\*?\}',record['candidate']):
+            if record['accepted']:
                 continue
             previous=record['history'][-1] if record['history'] else {}
+            error=previous.get('review',{}).get('format_error')
+            figure_case=(error=='Paragraph review mapping required' and not paragraph_options(record['candidate'])
+                         and re.search(r'\\begin\{figure\*?\}',record['candidate']))
+            synthesis_case=(error=='Invalid paragraph function or placement decision' and paragraph_options(record['candidate']))
             if (not previous.get('protocol_error') or previous.get('candidate_sha256')!=record['candidate_sha256']
-                    or previous.get('review',{}).get('format_error')!='Paragraph review mapping required'):
+                    or not (figure_case or synthesis_case)):
                 continue
             key=previous['binding'];request=read(self.directory/'requests'/(key+'.json'))
             response=read(self.directory/'responses'/(key+'.json'))
@@ -609,14 +613,17 @@ class RevisionScope:
             reports=[r for r in verdict.get('units',[]) if r.get('id')==identifier]
             if len(reports)!=1:raise ValueError('Ambiguous actual figure verdict')
             report=reports[0]
-            errors=review_errors(record['candidate'],report)
+            if synthesis_case and not any(row.get('function')=='synthesis' for row in report.get('paragraph_review',[])):
+                continue
+            try:errors=review_errors(record['candidate'],report)
+            except ValueError:continue
             if (report.get('accepted') is not True or report.get('issues')!=[] or report.get('evidence_requests')
                     or errors or any(report['checks'][key] is not True for key in CHECKS)):
                 continue
             record['history'].append({'binding':key,'candidate_sha256':record['candidate_sha256'],
-                'review':report,'accepted':True,'protocol_error':False,'origin':'local_figure_protocol_revalidation',
+                'review':report,'accepted':True,'protocol_error':False,'origin':'local_protocol_revalidation',
                 'actual_response_sha256':file_sha(self.directory/'responses'/(key+'.json')),
-                'previous_validation_error':'Paragraph review mapping required','new_api_requests':0})
+                'previous_validation_error':error,'new_api_requests':0})
             record.update(accepted=True,last_result='model_review_passed')
             recovered.append(identifier)
         if recovered:self.save()
@@ -633,7 +640,7 @@ class RevisionScope:
         from response_helpers import parse_json_response
         with RunLock(file_io_path(self.directory / 'scope.lock')):
             self.verify()
-            self.reconcile_returned_figure_protocol()
+            self.reconcile_returned_protocol_results()
             self.state['phase'] = 'revision'
             self.state.update(status='reviewing_revision',unresolved=[t['id'] for t in self.manifest['targets']
                 if not self.state['revision_targets'][t['id']]['accepted']])

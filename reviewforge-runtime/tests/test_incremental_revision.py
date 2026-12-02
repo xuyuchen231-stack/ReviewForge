@@ -323,6 +323,28 @@ class IncrementalRevisionTests(unittest.TestCase):
                 else:
                     self.assertEqual(result['status'],'needs_attention');self.assertEqual(seen,[])
 
+    def test_actual_positive_synthesis_label_can_replay_without_buying_a_review(self):
+        from unittest.mock import patch
+        for function in ('synthesis','unrecognised_function'):
+            with self.subTest(function=function),tempfile.TemporaryDirectory() as tmp:
+                scope=self.prepare(Path(tmp))
+                def actual(system,payload,role):
+                    data=json.loads(self.review(system,payload,role))
+                    for row in data['units']:
+                        row['paragraph_review'][0]['function']=function
+                    return json.dumps(data)
+                with patch('incremental_revision.review_errors',side_effect=ValueError('Invalid paragraph function or placement decision')):
+                    scope.run(actual)
+                seen=[]
+                def only_global(system,payload,role):
+                    seen.append(payload['review_kind']);return self.review(system,payload,role)
+                result=RevisionScope(scope.directory).run(only_global)
+                self.assertEqual(RevisionScope(scope.directory).used('expansion','reviewer'),2)
+                if function=='synthesis':
+                    self.assertEqual(result['status'],'model_review_passed');self.assertEqual(seen,['delta_consistency'])
+                else:
+                    self.assertEqual(result['status'],'needs_attention');self.assertEqual(seen,[])
+
     def test_parent_tamper_is_refused_before_any_callback(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -70,7 +70,10 @@ def validate_options_review(options,review):
     if any(not isinstance(r.get('paragraph_id'),str) for r in rows) or Counter(r['paragraph_id'] for r in rows)!=Counter(p['id'] for p in options):raise ValueError('Paragraph review must cover each current paragraph exactly once')
     issues=[]
     for row in rows:
-        if row.get('function') not in ('context','definition','evidence','comparison','analysis','implication','qualification','proposal') or row.get('decision') not in ('keep','revise','merge','move','delete') or row.get('destination') not in ('main','evidence_matrix','supplement'):
+        # "Synthesis" is a meaningful rhetorical label for an analytical
+        # comparison, not a scientific decision. Recognize this one equivalent
+        # name without changing old prompt/receipt identities or placement gates.
+        if row.get('function') not in ('context','definition','evidence','comparison','analysis','synthesis','implication','qualification','proposal') or row.get('decision') not in ('keep','revise','merge','move','delete') or row.get('destination') not in ('main','evidence_matrix','supplement'):
             raise ValueError('Invalid paragraph function or placement decision')
         if any(not isinstance(row.get(k),str) or not row[k].strip() for k in ('message','adds','reason')):raise ValueError('Paragraph review needs actual message, contribution and rationale')
         severity=row.get('severity','major')
