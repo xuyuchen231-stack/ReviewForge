@@ -763,20 +763,33 @@ class RevisionScope:
                 payload['shared_studies'] = shared
                 payload['shared_evidence_instruction'] = 'Resolve every evidence_refs key in shared_studies. All qualified findings and material limitations remain exact. Full primary excerpts and their actual independent checks are in each bound changed-target receipt, not re-reviewed here. retained_context is complete read-only manuscript context, not a new review target.'
                 if record['history']:
-                    payload['format_retry'] = record['history'][-1]['review']
+                    previous = record['history'][-1]
+                    if previous.get('protocol_error') and previous['candidate_sha256']==binding:
+                        payload['format_retry']={'errors':previous['review'].get('issues',[]),
+                            'instruction':'Return a self-consistent verdict: accepted requires all checks true and no blocking issues; rejection must name the actual failing check. Do not copy an earlier verdict flag.'}
+                    elif previous['candidate_sha256']!=binding:
+                        payload['previous_findings_to_resolve']={'review_binding':previous['binding'],
+                            'findings':previous['review'].get('repair_targets',[]),
+                            'instruction':'These are substantive findings on the OLD candidate, not format errors. Assess the changed current article independently and report whether they are resolved.'}
                 self.state.update(status='reviewing_delta_consistency',unresolved=['delta_consistency'])
                 self.save()
                 raw, request = self.send(CONSISTENCY_SYSTEM, payload, 'reviewer', ['delta_consistency'], call)
                 protocol_error = False
+                original_verdict = None
                 try:
                     verdict, _ = parse_json_response(raw)
+                    original_verdict = copy.deepcopy(verdict)
                     if (not isinstance(verdict, dict) or type(verdict.get('accepted')) is not bool
                             or not isinstance(verdict.get('issues'), list)
                             or not isinstance(verdict.get('checks'), dict)
                             or any(type(verdict['checks'].get(key)) is not bool for key in CHECKS)):
                         raise ValueError('Missing independent delta-consistency verdict')
+                    all_checks=all(verdict['checks'][key] is True for key in CHECKS)
+                    if ((verdict['accepted'] is False and all_checks and not verdict.get('evidence_requests'))
+                            or (verdict['accepted'] is True and (not all_checks or verdict['issues'] or verdict.get('evidence_requests')))):
+                        raise ValueError('Contradictory global verdict flag, checks and blocking issues; no approval inferred')
                 except ValueError as exc:
-                    verdict, protocol_error = {'accepted': False, 'issues': [str(exc)]}, True
+                    verdict, protocol_error = {'accepted': False, 'issues': [str(exc)],'invalid_original_verdict':original_verdict}, True
                 accepted = verdict.get('accepted') is True and verdict.get('issues') == [] and all(verdict.get('checks', {}).get(k) is True for k in CHECKS) and not verdict.get('evidence_requests')
                 record['history'].append({'binding': request, 'candidate_sha256': binding,
                                           'review': verdict, 'accepted': accepted, 'protocol_error': protocol_error})

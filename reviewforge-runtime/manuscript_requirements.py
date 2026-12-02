@@ -61,6 +61,13 @@ def audit(tex,requirements=None,literature=(),language='en'):
     if language=='en' and count>policy['abstract_english_max_words']:failures.append('abstract_maximum_words')
     scientific_text=tex.split(r'\begin{thebibliography}',1)[0]
     cited=citekeys(scientific_text)
+    bibliography_keys=MANUAL.findall(tex)
+    starts=len(re.findall(r'\\begin\{thebibliography\}',tex))
+    ends=len(re.findall(r'\\end\{thebibliography\}',tex))
+    missing_bibliography=sorted(cited-set(bibliography_keys)) if starts or bibliography_keys else []
+    if (starts or ends or bibliography_keys) and (starts!=1 or ends!=1):failures.append('bibliography_environment')
+    if missing_bibliography:failures.append('missing_cited_bibliography_entries')
+    if len(bibliography_keys)!=len(set(bibliography_keys)):failures.append('duplicate_bibliography_entries')
     by_key={row['key']:row for row in literature if isinstance(row,dict) and row.get('key')}
     unknown=[];identities=set()
     for key in sorted(cited):
@@ -75,7 +82,7 @@ def audit(tex,requirements=None,literature=(),language='en'):
     return {'status':'PASS' if not failures else 'FAILED','failures':failures,'policy':policy,
         'abstract':{'paragraphs':len(paragraphs),'english_words':count,'single_paragraph_required':True},
         'references':{'cited_keys':len(cited),'distinct_cited_works':len(identities),'unresolved_keys':unknown,
-        'bibliography_items':len(MANUAL.findall(tex))},'numbered_equations':equations,
+            'bibliography_items':len(bibliography_keys),'missing_bibliography_keys':missing_bibliography},'numbered_equations':equations,
         'numbered_math_environments':len(re.findall(r'\\begin\{(?:equation|align|alignat|flalign|gather|multline)\}',tex)),
         'scientific_approval':False,'mathematical_correctness_verified':False,
         'figure_latex_and_final_size':'Require source/render evidence, not inferable from TeX counts.'}

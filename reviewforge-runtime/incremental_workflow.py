@@ -46,6 +46,15 @@ def configure_free_api(env_file,transport_root):
 
 def prepare_job(job,run,authorization,plan,evidence,bibliography,literature,assets,env_file):
     scope=prepare_revision(run,authorization,plan,evidence)
+    from revision_delivery import bibliography as assemble_bibliography
+    from manuscript_requirements import audit
+    proposed=file_io_path(scope.directory/'baseline.tex').read_text(encoding='utf-8')
+    for target in sorted(scope.manifest['targets'],key=lambda row:row['start'],reverse=True):
+        proposed=proposed[:target['start']]+scope.state['revision_targets'][target['id']]['candidate']+proposed[target['end']:]
+    library=read(literature)
+    proposed=assemble_bibliography(proposed,file_io_path(bibliography).read_text(encoding='utf-8'),library)
+    structural=audit(proposed,literature=library)
+    if structural['status']!='PASS':raise ValueError('Offline revision preflight failed: '+','.join(structural['failures']))
     job=Path(job).resolve();job.mkdir(parents=True,exist_ok=True)
     inputs={name:{'path':str(Path(path).resolve()),'sha256':file_sha(path)} for name,path in
             [('bibliography',bibliography),('literature',literature),('assets',assets)]}

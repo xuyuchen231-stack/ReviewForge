@@ -16,6 +16,15 @@ class ManuscriptRequirementsTests(unittest.TestCase):
         self.assertEqual(result['references']['distinct_cited_works'],1)
         self.assertIn('minimum_cited_works',result['failures'])
 
+    def test_cited_metadata_cannot_hide_missing_inline_bibliography_entries(self):
+        from manuscript_requirements import audit
+        literature=[{'key':'a','doi':'10.1234/a'},{'key':'b','doi':'10.1234/b'}]
+        source=self.article().replace(r'\bibitem{b}B','')
+        result=audit(source,{'minimum_cited':2},literature=literature)
+        self.assertIn('missing_cited_bibliography_entries',result['failures'])
+        source=self.article().replace(r'\begin{thebibliography}{9}','').replace(r'\end{thebibliography}','')
+        self.assertIn('bibliography_environment',audit(source,{'minimum_cited':2},literature=literature)['failures'])
+
     def test_short_one_paragraph_abstract_and_real_unique_citations_pass_structure(self):
         from manuscript_requirements import audit
         result=audit(self.article(),{'minimum_cited':2},literature=[{'key':'a','doi':'10.1234/a'},{'key':'b','doi':'10.1234/b'}])

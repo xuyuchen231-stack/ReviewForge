@@ -180,6 +180,8 @@ class IncrementalRevisionTests(unittest.TestCase):
                                             {'id':'expansion','quoted_text':'comparison',
                                              'issue':'Clarify this same comparison in the same repair.'}])
                         result['checks']['integration_consistent'] = False
+                    else:
+                        self.assertNotIn('format_retry',payload)
                 return json.dumps(result)
             result = scope.run(call)
             self.assertEqual(result['status'], 'model_review_passed')
@@ -187,6 +189,21 @@ class IncrementalRevisionTests(unittest.TestCase):
             self.assertEqual(scope.used('expansion', 'reviewer'), 2)
             self.assertEqual(scope.used('delta_consistency', 'reviewer'), 2)
             self.assertNotEqual(*global_calls)
+
+    def test_contradictory_global_flag_is_protocol_error_never_inferred_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            scope=self.prepare(Path(tmp))
+            def contradictory(system,payload,role):
+                data=json.loads(self.review(system,payload,role))
+                if payload.get('review_kind')=='delta_consistency':
+                    data.update(accepted=False,issues=['Every check passes. No blocking issue.'],repair_targets=[])
+                return json.dumps(data)
+            result=scope.run(contradictory)
+            record=scope.state['revision_targets']['delta_consistency']
+            self.assertEqual(result['status'],'needs_attention')
+            self.assertFalse(record['accepted'])
+            self.assertTrue(record['history'][-1]['protocol_error'])
+            self.assertEqual(scope.used('delta_consistency','reviewer'),2)
 
     def test_global_payload_contains_exact_retained_context_and_shares_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
