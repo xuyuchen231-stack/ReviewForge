@@ -6,20 +6,23 @@ from pathlib import Path
 from response_helpers import parse_json_response,cached_text
 from translation_pipeline import TOKEN,translation_cache_path,validate_unit
 
+MSE_PATTERN=r'(?<![A-Za-z0-9_])MSEs?(?![A-Za-z0-9_])'
+RMSE_PATTERN=r'(?<![A-Za-z0-9_])RMSEs?(?![A-Za-z0-9_])'
+
 def metric_kind(source):
  """Identify a single metric, counting full names without conflating roots."""
- root_name=r'\broot[\s-]+mean[\s-]+square(?:d)?[\s-]+error\b'
+ root_name=r'\broot[\s-]+mean[\s-]+square(?:d)?[\s-]+errors?\b'
  root=bool(re.search(root_name,source,re.I))
  remaining=re.sub(root_name,' ',source,flags=re.I)
  if re.search(r'\bsquare[\s-]+root\b|\bsqrt\b',remaining,re.I):return None
- mse=bool(re.search(r'\bMSE\b',remaining) or re.search(r'\bmean[\s-]+square(?:d)?[\s-]+error\b',remaining,re.I))
- rmse=root or bool(re.search(r'\bRMSE\b',source))
+ mse=bool(re.search(MSE_PATTERN,remaining) or re.search(r'\bmean[\s-]+square(?:d)?[\s-]+errors?\b',remaining,re.I))
+ rmse=root or bool(re.search(RMSE_PATTERN,source))
  return ('MSE' if mse else 'RMSE') if mse!=rmse else None
 
 def metric_guard(source,candidate):
  kind=metric_kind(source)
- if kind=='MSE' and ('均方根误差' in candidate or re.search(r'\bRMSE\b',candidate)):return False,'MSE mistranslated as RMSE'
- if kind=='RMSE' and ('均方误差' in candidate or re.search(r'\bMSE\b',candidate)):return False,'RMSE mistranslated as MSE'
+ if kind=='MSE' and ('均方根误差' in candidate or re.search(RMSE_PATTERN,candidate)):return False,'MSE mistranslated as RMSE'
+ if kind=='RMSE' and ('均方误差' in candidate or re.search(MSE_PATTERN,candidate)):return False,'RMSE mistranslated as MSE'
  return True,''
 
 def repair_metric_terms(source,candidate):
@@ -33,8 +36,9 @@ def repair_metric_terms(source,candidate):
   if TOKEN.fullmatch(text):return text
   pairs=[('均方根误差','均方误差'),('RMSE','MSE')] if mse else [('均方误差','均方根误差'),('MSE','RMSE')]
   for before,after in pairs:
-   pattern=re.escape(before) if not before.isascii() else r'\b'+before+r'\b'
-   changed,n=re.subn(pattern,after,text)
+   pattern=re.escape(before) if not before.isascii() else r'(?<![A-Za-z0-9_])'+before+r'(s?)(?![A-Za-z0-9_])'
+   replacement=after if not before.isascii() else lambda match:after+match.group(1)
+   changed,n=re.subn(pattern,replacement,text)
    if n:edits.append({'from':before,'to':after,'count':n});text=changed
   return text
  return ''.join(repair(t) for t in re.split('('+TOKEN.pattern+')',candidate)),edits
