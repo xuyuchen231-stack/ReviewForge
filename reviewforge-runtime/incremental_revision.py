@@ -41,6 +41,40 @@ def canonical(value):
     return sha(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':')))
 
 
+def pack_shared_studies(cards):
+    """Encode shared evidence cards losslessly without repeating JSON keys.
+
+    Individual passage reviews retain the full immutable source cards. Global
+    integration only needs the same exact card values in a compact wire form;
+    field schemas and the common scope are sent once rather than per card.
+    """
+    schemas=[]
+    schema_ids={}
+    rows=[]
+    scopes=set()
+    allowed={'citekey','scope','doi','access','qualified_findings','limitations','metric_guard',
+             'report_family','full_evidence_sha256','facts','prior_qualified_findings',
+             'summary_status','figure_reconstruction','interface'}
+    for citekey,card in sorted(cards.items()):
+        if not isinstance(card,dict) or card.get('citekey')!=citekey:
+            raise ValueError('Shared study card key does not match its citekey')
+        extra=set(card)-allowed
+        if extra:
+            raise ValueError('Shared study card has an unregistered wire field')
+        scopes.add(card.get('scope'))
+        fields=tuple(sorted(set(card)-{'citekey','scope'}))
+        if fields not in schema_ids:
+            schema_ids[fields]=len(schemas)
+            schemas.append(list(fields))
+        rows.append([citekey,schema_ids[fields]]+[card[name] for name in fields])
+    if len(scopes)>1:
+        raise ValueError('Shared study cards have conflicting review scopes')
+    scope=next(iter(scopes)) if scopes else ''
+    if not isinstance(scope,str):
+        raise ValueError('Shared study scope is not text')
+    return {'shared_study_schemas':schemas,'shared_studies':rows,'shared_study_scope':scope}
+
+
 def normalized(text):
     return re.sub(r'\s+', ' ', text).strip()
 
@@ -831,8 +865,13 @@ class RevisionScope:
                         summary['scope'] = 'Primary excerpts independently checked in the cited changed-target review; integration context only, no new source-review approval.'
                         shared[key] = summary
                         row['evidence_refs'].append(key)
-                payload['shared_studies'] = shared
-                payload['shared_evidence_instruction'] = 'Resolve every evidence_refs key in shared_studies. All qualified findings and material limitations remain exact. Full primary excerpts and their actual independent checks are in each bound changed-target receipt, not re-reviewed here. retained_context is complete read-only manuscript context, not a new review target.'
+                payload.update(pack_shared_studies(shared))
+                payload['shared_evidence_instruction'] = ('shared_study_schemas gives each study row’s ordered field names. Each shared_studies row is '
+                    '[citekey, schema_index, value_1, ...]; its values preserve the complete field contents exactly. '
+                    'shared_study_scope applies to every card. Resolve each changed-unit evidence_refs citekey against these rows. '
+                    'All qualified findings, limitations, and any required primary facts remain exact. Full primary excerpts and '
+                    'their actual independent checks are in each bound changed-target receipt, not re-reviewed here. '
+                    'retained_context is complete read-only manuscript context, not a new review target.')
                 if record['history']:
                     previous = record['history'][-1]
                     if previous.get('protocol_error') and previous['candidate_sha256']==binding:

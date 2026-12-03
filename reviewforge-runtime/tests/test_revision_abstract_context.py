@@ -5,13 +5,32 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from incremental_revision import prepare_revision,read,file_sha
+from incremental_revision import pack_shared_studies,prepare_revision,read,file_sha
 from revision_abstract_context import current_body_context
 from reviewforge import atomic_json
 from tests import test_incremental_revision as fixture_module
 
 
 class RevisionAbstractContextTests(unittest.TestCase):
+    def test_shared_study_wire_compaction_round_trips_every_card_field(self):
+        scope='Primary excerpts were checked in the bound target review; integration context only.'
+        cards={
+            'study_a':{'citekey':'study_a','doi':'10.1/a','qualified_findings':[{'finding':'exact'}],
+                       'full_evidence_sha256':'a'*64,'scope':scope},
+            'study_b':{'citekey':'study_b','doi':'10.1/b','facts':[{'excerpt':'verbatim','locator':'p. 3'}],
+                       'interface':{'type':'fed-batch'},'full_evidence_sha256':'b'*64,'scope':scope},
+        }
+
+        packed=pack_shared_studies(cards)
+
+        self.assertEqual(packed['shared_study_scope'],scope)
+        self.assertEqual(len(packed['shared_study_schemas']),2)
+        restored={}
+        for citekey,schema_index,*values in packed['shared_studies']:
+            restored[citekey]={'citekey':citekey,'scope':scope}
+            restored[citekey].update(zip(packed['shared_study_schemas'][schema_index],values))
+        self.assertEqual(restored,cards)
+
     def test_same_request_introduction_is_bound_but_not_duplicated_in_body_context(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
