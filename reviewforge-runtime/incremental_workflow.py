@@ -44,9 +44,20 @@ def configure_free_api(env_file,transport_root):
     return api
 
 
+def prepare_scope_for_job(run,authorization,plan,evidence):
+    auth=read(authorization)
+    if auth.get('authorization')=='explicit_user_substantive_revision':
+        from revision_successor import prepare_successor
+        parent=RevisionScope(auth['parent_scope']['path'])
+        if Path(parent.manifest['parent_run']).resolve()!=Path(run).resolve():
+            raise ValueError('Successor job must name its actual original run')
+        return prepare_successor(parent.directory,authorization,plan,evidence,auth['parent_delivery']['path'])
+    return prepare_revision(run,authorization,plan,evidence)
+
+
 def prepare_job(job,run,authorization,plan,evidence,bibliography,literature,assets,env_file,
                 clarification_authorization=None,clarification_proposal=None):
-    scope=prepare_revision(run,authorization,plan,evidence)
+    scope=prepare_scope_for_job(run,authorization,plan,evidence)
     from revision_delivery import bibliography as assemble_bibliography
     from manuscript_requirements import audit
     proposed=file_io_path(scope.directory/'baseline.tex').read_text(encoding='utf-8')
@@ -156,9 +167,18 @@ def execute_job(job):
         def status(stage,**fields):
             atomic_json(job/'status.json',dict(status=stage,worker_pid=os.getpid(),started_epoch=started,
                 observed_epoch=time.time(),scope=str(scope.directory),shutdown=False,email_sent=False,**fields))
-        api=configure_free_api(manifest['env_file'],scope.manifest['transport_root'])
-        status('REVIEWING_CHANGED_PASSAGES')
         try:
+            # A genuine completed replay revalidates exact receipts/artifacts
+            # before constructing a client or revisiting translation/export.
+            if scope.state['status']=='model_review_passed' and (delivery_path/'manifest.json').is_file():
+                from scoped_final_delivery import completed
+                cached=completed(scope,RevisionDelivery(delivery_path))
+                if cached is not None:
+                    atomic_json(job/'final_delivery_result.json',cached)
+                    status(cached['status'],delivery=str(delivery_path),elapsed_seconds=time.time()-started)
+                    return cached
+            api=configure_free_api(manifest['env_file'],scope.manifest['transport_root'])
+            status('REVIEWING_CHANGED_PASSAGES')
             if manifest.get('protocol_clarification'):
                 status('CLARIFYING_AUTHORIZED_REVIEW_RESULT')
                 result=run_authorized_clarification(scope,manifest,api)
@@ -182,8 +202,12 @@ def execute_job(job):
             translated=delivery.translate(delivery.sender(api));atomic_json(job/'translation_result.json',translated)
             status('COMPILING_BILINGUAL_AND_OVERLEAF')
             exported=delivery.export();atomic_json(job/'export_result.json',exported)
-            status('AWAITING_ACTUAL_PAGE_INSPECTION',delivery=str(delivery.directory),elapsed_seconds=time.time()-started)
-            return {'status':'AWAITING_ACTUAL_PAGE_INSPECTION','delivery':str(delivery.directory),'export':exported}
+            status('REVIEWING_ACTUAL_PAGE_IMAGES',delivery=str(delivery.directory))
+            from scoped_final_delivery import finish
+            final=finish(scope,delivery,exported,api)
+            atomic_json(job/'final_delivery_result.json',final)
+            status(final['status'],delivery=str(delivery.directory),elapsed_seconds=time.time()-started)
+            return final
         except Exception as exc:
             # Do not serialize provider error bodies, prompts or credentials.
             frames=[{'file':Path(f.filename).name,'line':f.lineno,'function':f.name}

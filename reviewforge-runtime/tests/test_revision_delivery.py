@@ -1,11 +1,15 @@
 import copy
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from reviewforge import atomic_json
+# Load the real scope binding before fixture-local RevisionScope patches.
+import revision_successor
 from translation_workflow import document_units, sha, source_contract
 from translation_receipts import publish
 from translation_source_transition import source_binding, source_snapshot
@@ -128,6 +132,118 @@ class RevisionDeliveryTests(unittest.TestCase):
                 self.assertEqual(sum(row['disposition'] == 'genuine_revision_translation' for row in delivery.manifest['translation_units']), 1)
                 self.assertEqual(delivery.accounting()['scope_counts']['parent_preserved']['units'], len(proofs))
                 self.assertEqual(before, digest(run / 'reports/bilingual_workflow/workflow.json'))
+
+    def asset_fixture(self, folder):
+        _, scope, bib, library, _ = self.fixture(folder)
+        source = Path(folder) / 'plot_helper.py'
+        source.write_bytes(b'original immutable plotting helper\n')
+        with patch('incremental_revision.RevisionScope', return_value=scope):
+            delivery = prepare_delivery(scope.directory, bib, library, Path(folder) / 'delivery',
+                requirements={'minimum_cited': 2}, assets={'figure_sources/plot_helper.py': source})
+        return scope, delivery, source
+
+    @staticmethod
+    def asset_translation_response(system, payload, role):
+        if role == 'reviewer':
+            return '\n'.join(row['id'] + '\t1111\t-' for row in payload['units'])
+        return '\n'.join('<u id="' + row['id'] + '">' + row['text'].replace(
+            'New independent evidence supports the rate comparison ', '新的独立证据支持速率比较') + '</u>'
+            for row in payload['units'])
+
+    def test_changed_runtime_asset_resumes_from_exact_frozen_copy_without_retranslation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            scope, delivery, source = self.asset_fixture(folder)
+            with patch('incremental_revision.RevisionScope', return_value=scope):
+                self.assertEqual(delivery.translate(self.asset_translation_response)['status'], 'PASS')
+                frozen = delivery.publication / 'figure_sources/plot_helper.py'
+                frozen_bytes = frozen.read_bytes()
+                manifest_bytes = (delivery.directory / 'manifest.json').read_bytes()
+                history = json.loads((delivery.workflow / 'workflow.json').read_text(encoding='utf-8'))
+                source.write_bytes(b'new runtime plotting helper\n')
+                try:
+                    resumed = RevisionDelivery(delivery.directory)
+                    result = resumed.translate(lambda *args: self.fail('Accepted translation was repeated'))
+                except (ValueError, OSError) as exc:
+                    self.fail('Exact frozen asset must survive a runtime source update: ' + str(exc))
+                self.assertEqual(result['status'], 'PASS')
+                self.assertEqual(frozen.read_bytes(), frozen_bytes)
+                self.assertEqual((delivery.directory / 'manifest.json').read_bytes(), manifest_bytes)
+                resumed_history = json.loads((delivery.workflow / 'workflow.json').read_text(encoding='utf-8'))
+                self.assertEqual(resumed_history['requests'], history['requests'])
+                self.assertEqual(resumed_history['units'], history['units'])
+
+    def test_missing_original_asset_accepts_its_exact_frozen_copy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            scope, delivery, source = self.asset_fixture(folder)
+            frozen = delivery.publication / 'figure_sources/plot_helper.py'
+            frozen.parent.mkdir(parents=True)
+            frozen.write_bytes(source.read_bytes())
+            source.unlink()
+            with patch('incremental_revision.RevisionScope', return_value=scope):
+                try:
+                    RevisionDelivery(delivery.directory)
+                except (ValueError, OSError) as exc:
+                    self.fail('Exact frozen copy must remain usable when the original is absent: ' + str(exc))
+
+    def test_changed_original_cannot_use_a_missing_or_changed_frozen_asset(self):
+        for frozen_bytes in [None, b'changed frozen helper\n']:
+            with self.subTest(frozen_bytes=frozen_bytes), tempfile.TemporaryDirectory() as folder:
+                scope, delivery, source = self.asset_fixture(folder)
+                source.write_bytes(b'changed original helper\n')
+                if frozen_bytes is not None:
+                    frozen = delivery.publication / 'figure_sources/plot_helper.py'
+                    frozen.parent.mkdir(parents=True)
+                    frozen.write_bytes(frozen_bytes)
+                with patch('incremental_revision.RevisionScope', return_value=scope):
+                    with self.assertRaisesRegex(ValueError, 'Source-bound revision figure/dependency changed'):
+                        RevisionDelivery(delivery.directory)
+
+    def test_asset_relative_path_escape_is_rejected_even_with_matching_original(self):
+        for name in ['../escape.py', '/absolute.py', 'C:\\escape.py', 'figure_sources/helper.py:stream']:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
+                scope, delivery, _ = self.asset_fixture(folder)
+                manifest = delivery.manifest
+                manifest['assets'] = {name: next(iter(manifest['assets'].values()))}
+                manifest['binding'] = sha(json.dumps({k: v for k, v in manifest.items() if k != 'binding'},
+                                                    ensure_ascii=False, sort_keys=True))
+                atomic_json(delivery.directory / 'manifest.json', manifest)
+                with patch('incremental_revision.RevisionScope', return_value=scope):
+                    with self.assertRaisesRegex(ValueError, 'portable revision asset|Unsafe revision asset'):
+                        RevisionDelivery(delivery.directory)
+
+    def test_asset_source_or_frozen_directory_link_is_rejected(self):
+        for location in ['source', 'frozen']:
+            with self.subTest(location=location), tempfile.TemporaryDirectory() as folder:
+                scope, delivery, source = self.asset_fixture(folder)
+                real = Path(folder) / 'real_assets'
+                real.mkdir()
+                (real / 'plot_helper.py').write_bytes(source.read_bytes())
+                link = Path(folder) / 'linked_assets' if location == 'source' else delivery.publication / 'figure_sources'
+                link.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    link.symlink_to(real, target_is_directory=True)
+                except OSError as exc:
+                    if os.name != 'nt':
+                        self.skipTest('Directory symlink unavailable: ' + str(exc))
+                    made = subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(link), str(real)],
+                                          capture_output=True)
+                    if made.returncode:
+                        self.skipTest('Directory symlink/junction unavailable')
+                try:
+                    if location == 'source':
+                        manifest = delivery.manifest
+                        manifest['assets']['figure_sources/plot_helper.py']['source'] = str(link / 'plot_helper.py')
+                        manifest['binding'] = sha(json.dumps({k: v for k, v in manifest.items() if k != 'binding'},
+                                                            ensure_ascii=False, sort_keys=True))
+                        atomic_json(delivery.directory / 'manifest.json', manifest)
+                    with patch('incremental_revision.RevisionScope', return_value=scope):
+                        with self.assertRaisesRegex(ValueError, 'symlink|reparse'):
+                            RevisionDelivery(delivery.directory)
+                finally:
+                    if link.is_symlink():
+                        link.unlink()
+                    else:
+                        link.rmdir()
 
     def test_later_negative_wins_and_parent_history_is_immutable(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -8,6 +8,14 @@ import unittest
 class PortableExportTests(unittest.TestCase):
     def test_formal_exporter_exists(self):
         self.assertIsNotNone(importlib.util.find_spec('portable_export'))
+    def test_portable_float_pages_are_compact_without_touching_body_or_column_geometry(self):
+        from portable_export import portable_fonts
+        source='\\documentclass[a4paper,twocolumn]{article}\n\\usepackage[left=13.5mm,right=13.5mm]{geometry}\n\\begin{document}\nUnchanged $x=y$.\\end{document}\n'
+        result,changes=portable_fonts(source,'en')
+        self.assertIn(r'\setlength{\@fpsep}{10pt}',result)
+        self.assertEqual(result.split(r'\begin{document}')[1],source.split(r'\begin{document}')[1])
+        self.assertIn(r'\usepackage[left=13.5mm,right=13.5mm]{geometry}',result)
+        self.assertTrue(any('float' in c for c in changes))
 
     def test_portable_preamble_preserves_exact_body_and_disallows_unknown_font_options(self):
         from portable_export import portable_fonts

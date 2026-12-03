@@ -74,6 +74,7 @@ class IncrementalWorkflowTests(unittest.TestCase):
                 def __enter__(self):active['locked']=True
                 def __exit__(self,*args):active['locked']=False
             scope=MagicMock();scope.directory=scope_path
+            scope.state={'status':'prepared'};scope.verify.return_value=True
             scope.manifest={'scope_binding':'same','transport_root':str(root/'transport')}
             def load_scope(path):
                 self.assertTrue(active['locked'],'Scope counters were loaded before acquiring the original lock')

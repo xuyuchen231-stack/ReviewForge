@@ -84,6 +84,7 @@ class StandaloneLauncherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root,job,scope,delivery,sc,de=self.fixture(folder)
             runtime=root/'code/reviewforge-runtime';runtime.mkdir(parents=True)
+            (runtime/'resources').mkdir();(runtime/'resources/portable_fonts_manifest.json').write_text('{}')
             (runtime/'standalone_launcher.py').write_text('pass');(runtime/'worker.py').write_text('pass')
             (runtime/'.env').write_text('SECRET_DO_NOT_COPY');(runtime/'workspace').mkdir();(runtime/'workspace/private.txt').write_text('private')
             companion=runtime.parent/'reviewforge/scripts';companion.mkdir(parents=True)
@@ -131,6 +132,7 @@ class StandaloneLauncherTests(unittest.TestCase):
             profile=json.loads((root/'reviewforge_entry.json').read_text());profile.pop('delivery_directory');atomic_json(root/'reviewforge_entry.json',profile)
             original=json.loads((job/'job.json').read_text());original['protocol_clarification']={'authorization':'bound-original'};atomic_json(job/'job.json',original)
             runtime=root/'code/reviewforge-runtime';runtime.mkdir(parents=True)
+            (runtime/'resources').mkdir();(runtime/'resources/portable_fonts_manifest.json').write_text('{}')
             for name in ['standalone_launcher.py','worker.py']:(runtime/name).write_text('pass')
             companion=runtime.parent/'reviewforge/scripts';companion.mkdir(parents=True)
             for name in ['campaign_state.py','evidence_packet.py']:(companion/name).write_text('pass')

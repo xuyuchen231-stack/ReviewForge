@@ -347,6 +347,10 @@ class CompatibleAPI:
         preferred = getattr(self,'request_model',None) or (self.reviewer_model if role == 'reviewer' else self.model)
         models = [preferred] + ([self.fallback_model] if self.fallback_model != preferred else [])
         if role=='reviewer' and self.model not in models:models.append(self.model)
+        if getattr(self,'_reviewforge_vision',None) is not None:
+            from multimodal_request import validate_model,VISION_MODELS
+            validate_model(self.base,preferred)
+            models=[model for model in models if model in VISION_MODELS]
         from account_cycles import is_tokenharbor_free,is_weekly_quota
         weekly=self.weekly_accounts
         if weekly is not None and is_tokenharbor_free(self.base,preferred):
@@ -361,7 +365,8 @@ class CompatibleAPI:
             # Leave time for configured fallback models instead of letting a
             # stalled first model spend the provider's entire request budget.
             model_deadline=min(call_deadline,time.time()+max(0,call_deadline-time.time())/(len(models)-model_index))
-            request_body={'model': model, 'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': user}], 'temperature': 0.2}
+            from multimodal_request import user_content
+            request_body={'model': model, 'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': user_content(self,user,model)}], 'temperature': 0.2}
             if self.max_tokens is not None:request_body['max_tokens']=self.max_tokens
             effort=getattr(self,'reasoning_effort',None)
             thinking=getattr(self,'thinking_mode',None)
@@ -373,6 +378,9 @@ class CompatibleAPI:
                 if effort not in ('low','high','max'):raise ValueError('DeepSeek coherence reasoning effort must be low, high or max')
                 request_body['reasoning_effort']=effort
             body=json.dumps(request_body).encode()
+            if getattr(self,'_reviewforge_vision',None) is not None:
+                from multimodal_request import MAX_BYTES
+                if len(body)>MAX_BYTES:raise ValueError('Intact multimodal HTTP request exceeds 4 MiB')
             # Explicit user opt-in to independently authorized accounts.
             allow_rate_failover = os.environ.get('RF_ALLOW_RATE_LIMIT_FAILOVER') == '1'
             key_order = list(range(self.key_index, len(self.keys))) + list(range(0, self.key_index))

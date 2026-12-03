@@ -11,7 +11,8 @@ import json
 import os
 import re
 import shutil
-from pathlib import Path
+import stat
+from pathlib import Path, PureWindowsPath
 
 from reviewforge import atomic_json
 from manuscript_integrity import MANUAL, citekeys, tex_integrity
@@ -46,6 +47,37 @@ def immutable(path, blob):
         return
     with path.open('xb') as stream:
         stream.write(blob)
+
+
+
+def _asset_relative_path(name):
+    """An asset names one portable path, never a drive, escape or ADS alias."""
+    if not isinstance(name, str):
+        raise ValueError('Unsafe revision asset path')
+    parts = name.replace('\\', '/').split('/')
+    windows = PureWindowsPath(name)
+    if (windows.drive or windows.root or not parts or
+            any(part in ('', '.', '..') or ':' in part or '\x00' in part
+                or part.rstrip(' .') != part or PureWindowsPath(part).is_reserved()
+                for part in parts)):
+        raise ValueError('Unsafe revision asset path')
+    return Path(*parts)
+
+
+def _reject_asset_links(path):
+    """Check lexical ancestors before any resolve() can hide a link/junction."""
+    absolute = Path(os.path.abspath(path))
+    for component in [*reversed(absolute.parents), absolute]:
+        raw = str(component)
+        if os.name == 'nt' and not raw.startswith('\\\\?\\'):
+            raw = '\\\\?\\' + raw
+        try:
+            metadata = os.lstat(raw)
+        except FileNotFoundError:
+            continue
+        if (stat.S_ISLNK(metadata.st_mode) or
+                getattr(metadata, 'st_file_attributes', 0) & 0x400):
+            raise ValueError('Revision asset symlink/reparse paths are forbidden')
 
 
 def actual(unit):
@@ -180,7 +212,8 @@ def prepare_delivery(scope_directory, bibliography_path, literature_path, direct
             or scope.state['revision_targets'].get('delta_consistency', {}).get('accepted_source_sha256') != digest(science)):
         raise ValueError('A current independent scientific delta and consistency pass is required')
     run = Path(scope.manifest['parent_run'])
-    parent = run / 'reports/bilingual_workflow'
+    from revision_successor import delivery_parent
+    parent,parent_state,parent_publication = delivery_parent(scope)
     old = read(parent / 'workflow.json')
     parent_units, context = _source_snapshot_units(old)
     if any(row.get('accepted') is not True for row in old.get('units', {}).values()):
@@ -199,9 +232,10 @@ def prepare_delivery(scope_directory, bibliography_path, literature_path, direct
     classification = _classification(units, parent_units, proofs, old, _historical_sources(parent, old))
     asset_map = {}
     for name, source in (assets or {}).items():
-        relative = Path(name)
+        relative = _asset_relative_path(name)
+        _reject_asset_links(source)
         path = Path(source).resolve()
-        if relative.is_absolute() or '..' in relative.parts or not path.is_file():
+        if not path.is_file():
             raise ValueError('Invalid portable revision asset')
         asset_map[relative.as_posix()] = {'source': str(path), 'sha256': digest(path)}
     pairs = dict(figure_pairs or {})
@@ -220,7 +254,8 @@ def prepare_delivery(scope_directory, bibliography_path, literature_path, direct
                 'publication_english_sha256': sha(english), 'bibliography_sha256': digest(bibliography_path),
                 'literature_sha256': digest(literature_path), 'requirements': policy,
                 'parent_translation_directory': str(parent), 'parent_translation_files': _translation_files(parent),
-                'parent_translation_context': context, 'parent_autonomous_state_sha256': digest(run / 'autonomous_state.json'),
+                'parent_translation_context': context, 'parent_autonomous_state_sha256': digest(parent_state),
+                'parent_publication_directory': str(parent_publication),
                 'parent_run': str(run), 'translation_units': classification, 'assets': asset_map,
                 'figure_pairs': pairs,
                 'ordinary_translation_limits': {'writer': 2, 'reviewer': 2},
@@ -234,7 +269,7 @@ def prepare_delivery(scope_directory, bibliography_path, literature_path, direct
     immutable(target / 'literature.json', io_path(literature_path).read_bytes())
     immutable(target / 'publication_english.tex', english.encode('utf-8'))
     immutable(target / 'parent_translation_history.json', io_path(parent / 'workflow.json').read_bytes())
-    immutable(target / 'parent_autonomous_state.json', io_path(run / 'autonomous_state.json').read_bytes())
+    immutable(target / 'parent_autonomous_state.json', io_path(parent_state).read_bytes())
     immutable(target / 'requirements.json', json.dumps(policy, ensure_ascii=False, indent=2).encode('utf-8'))
     return RevisionDelivery(target)
 
@@ -272,10 +307,25 @@ class RevisionDelivery:
                 raise ValueError('Parent translation history changed: ' + name)
         if digest(parent / 'workflow.json') != digest(self.directory / 'parent_translation_history.json'):
             raise ValueError('Preserved parent translation ledger changed')
-        for row in manifest['assets'].values():
-            if digest(row['source']) != row['sha256']:
-                raise ValueError('Source-bound revision figure/dependency changed')
+        for name, row in manifest['assets'].items():
+            self._resolve_asset(name, row)
         return scope
+
+    def _resolve_asset(self, name, row):
+        """Use only the declared source or this delivery's exact frozen asset."""
+        relative = _asset_relative_path(name)
+        source = Path(row['source'])
+        frozen = self.publication / relative
+        if not source.is_absolute() or not re.fullmatch(r'[0-9a-f]{64}', row['sha256']):
+            raise ValueError('Unsafe revision asset source or digest')
+        # Check the destination too, even when the original source is valid:
+        # translation must never copy through a linked publication directory.
+        for candidate in (source, frozen):
+            _reject_asset_links(candidate)
+        for candidate in (source, frozen):
+            if candidate.is_file() and digest(candidate) == row['sha256']:
+                return candidate
+        raise ValueError('Source-bound revision figure/dependency changed')
 
     def units_and_priors(self):
         from translation_receipts import copy_evidence
@@ -409,15 +459,18 @@ class RevisionDelivery:
         # Copy only original referenced dependencies, then explicit revision
         # assets. Packaging later independently discovers actual final references.
         from portable_export import copy_dependencies
-        original = io_path(Path(self.manifest['parent_run']) / 'output/review_en.tex').read_text(encoding='utf-8')
-        copy_dependencies(Path(self.manifest['parent_run']) / 'output', self.publication,
+        source_root=Path(self.manifest.get('parent_publication_directory',str(Path(self.manifest['parent_run'])/'output')))
+        original = io_path(source_root / 'review_en.tex').read_text(encoding='utf-8')
+        copy_dependencies(source_root, self.publication,
                           {'review_en.tex': original})
         for name, row in self.manifest['assets'].items():
-            target = self.publication / name
+            source = self._resolve_asset(name, row)
+            target = self.publication / _asset_relative_path(name)
             target.parent.mkdir(parents=True, exist_ok=True)
             if target.is_file() and digest(target) != row['sha256']:
                 raise ValueError('Explicit revision dependency conflicts with an accepted parent asset')
-            shutil.copyfile(io_path(row['source']), target)
+            if not target.is_file() or not os.path.samefile(io_path(source), io_path(target)):
+                shutil.copyfile(io_path(source), target)
         for lang, text in [('en', english), ('zh', chinese)]:
             immutable(self.publication / ('review_' + lang + '.tex'), text.encode('utf-8'))
         immutable(self.publication / 'literature.json', io_path(self.directory / 'literature.json').read_bytes())

@@ -1,12 +1,15 @@
 ﻿param(
- [Parameter(Mandatory=$true)][string]$JobDirectory,
+ [string]$JobDirectory,
+ [string]$Topic,
+ [string[]]$LiteraturePath=@(),
+ [string]$ManuscriptPath,
+ [string]$EnvFile,
  [switch]$Check,
  [switch]$Foreground,
  [string]$Python=''
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
-$jobPath=(Resolve-Path -LiteralPath $JobDirectory).Path
 $launcher=Join-Path $PSScriptRoot 'standalone_launcher.py'
 
 if ($Python) {
@@ -22,6 +25,41 @@ if ($Python) {
   $pythonExecutable=(Get-Command python -CommandType Application -ErrorAction Stop).Source
  }
 }
+
+if ($Topic) {
+ if (-not $JobDirectory) {
+  $sha=[System.Security.Cryptography.SHA256]::Create()
+  $identity=$Topic+'|'+($LiteraturePath -join '|')+'|'+$ManuscriptPath
+  $suffix=([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($identity)))).Replace('-','').Substring(0,16)
+  $JobDirectory=Join-Path (Join-Path (Get-Location).Path 'ReviewForgeRuns') ('review-'+$suffix)
+ }
+ $jobPath=[IO.Path]::GetFullPath($JobDirectory)
+ $freshLauncher=Join-Path $PSScriptRoot 'fresh_launcher.py'
+ $arguments=@('-B','-X','utf8',$freshLauncher,'prepare','--job-directory',$jobPath,'--topic',$Topic)
+ foreach ($item in $LiteraturePath) { $arguments+=@('--literature-path',$item) }
+ if ($ManuscriptPath) { $arguments+=@('--manuscript-path',$ManuscriptPath) }
+ if ($EnvFile) { $arguments+=@('--env-file',$EnvFile) }
+ $raw=& $pythonExecutable @arguments
+ if ($LASTEXITCODE -ne 0) { throw '新任务未启动，请检查输入路径或保留的检查点。' }
+ $prepared=$raw | ConvertFrom-Json
+ if ($Check) { $prepared | ConvertTo-Json -Depth 8; exit 0 }
+ if ($prepared.status -eq 'COMPLETED') {
+  Write-Host '新综述已完成，直接返回经过核验的文件，不再发送 API 请求。'
+  $prepared.outputs | Format-List
+  exit 0
+ }
+ if ($prepared.status -eq 'RUNNING') { Write-Host '该新综述正在运行，不会重复启动。'; exit 0 }
+ if ($Foreground) {
+  & $pythonExecutable -B -X utf8 $prepared.worker_script
+  exit $LASTEXITCODE
+ }
+ & (Join-Path $PSScriptRoot 'start_background.ps1') -JobDirectory $prepared.launch_directory -WorkerScript $prepared.worker_script -Python $pythonExecutable -SupervisorScript $prepared.supervisor_script
+ Write-Host '新综述后台流程已启动：检索、写作、审核、翻译和导出。相同主题及路径再次运行会接续原任务。'
+ Write-Host ('检查点目录：'+$jobPath)
+ exit 0
+}
+if (-not $JobDirectory) { throw '请提供 -Topic 新建综述，或用 -JobDirectory 接续已有任务。' }
+$jobPath=(Resolve-Path -LiteralPath $JobDirectory).Path
 
 function Invoke-LauncherJson([string]$Action) {
  $raw=& $pythonExecutable -B -X utf8 $launcher $Action --job-directory $jobPath

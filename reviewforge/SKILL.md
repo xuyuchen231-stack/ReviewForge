@@ -45,6 +45,14 @@ record how their scientific questions determine section order and comparisons.
 Use that reasoning to consolidate unnecessary microheadings; do not copy a
 paper-by-paper catalogue or treat another review's headings as journal rules.
 
+For this user's substantive manuscript revisions, apply
+`references/review-narrative-and-citations.md`: consolidate repeated case
+descriptions, usually cite each work once or twice, keep citations attached to
+their actual claims in Chinese, and replace work-log/defensive prose with clear
+mechanisms and necessary scientific assumptions. Add source-grounded scientific
+figures and comparison tables where they explain the argument; do not pad text
+or fabricate plot data to meet an aesthetic target.
+
 For an existing manuscript, revise and rerun **incrementally**. Preserve accepted
 unchanged paragraphs, primary evidence, translations and builds by exact hashes.
 Review changed/new claims and the resulting coherence; do not restart the original

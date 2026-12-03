@@ -80,6 +80,19 @@ def portable_fonts(tex, language):
 \setmonofont[Path=fonts/latin-modern/,BoldFont=lmmonolt10-bold.otf,ItalicFont=lmmono10-italic.otf,BoldItalicFont=lmmonolt10-boldoblique.otf]{lmmono10-regular.otf}
 '''
     changed.append('Explicit bundled TeX Gyre Termes/Heros and Latin Modern Mono font paths')
+    if r'\@fpsep' not in preamble:
+        preamble += r'''
+% Keep float-only pages compact; preserve all body text and column dimensions.
+\makeatletter
+\setlength{\@fptop}{0pt}
+\setlength{\@fpsep}{10pt}
+\setlength{\@fpbot}{0pt plus 1fil}
+\setlength{\@dblfptop}{0pt}
+\setlength{\@dblfpsep}{10pt}
+\setlength{\@dblfpbot}{0pt plus 1fil}
+\makeatother
+'''
+        changed.append('Compact single/double-column float-page spacing; exact body and column geometry preserved')
     if language == 'zh':
         def ctex(match):
             options = [p.strip() for p in (match.group(1) or '').split(',') if p.strip() and not p.strip().startswith('fontset=')]
@@ -250,6 +263,7 @@ def clean_compile(project, evidence, language, env, expected_geometry=None):
             'textwidth_mm': textwidth, 'columnwidth_mm': columnwidth,
             'measured_two_column_pages': column_pages, 'fonts': list(fonts.values()),
             'page_previews': [str(evidence / f'{name}.page_{index+1:02}.png') for index in range(pages)],
+            'page_preview_scale':1.4,
             'actual_visual_review_required': True, 'scientific_or_translation_approval': False}
 
 

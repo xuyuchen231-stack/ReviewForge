@@ -197,12 +197,20 @@ def _parent_files(run):
             and 'revision_scopes' not in p.relative_to(physical).parts}
 
 
-def _targets(plan, baseline, accepted, evidence, rejected):
+def _targets(plan, baseline, accepted, evidence, rejected,require_new_citations=True):
     if not isinstance(plan, dict) or set(plan) != {'version', 'targets'} or plan['version'] != 1:
         raise ValueError('A versioned explicit revision target plan is required')
     if not isinstance(plan['targets'], list) or not plan['targets']:
         raise ValueError('At least one changed/new target is required')
     keys = {row['citekey'] for row in evidence['studies']}
+    # Blank paragraph separators carry no scientific claim. Keep their bytes
+    # in replacements, but bind allowances to nonempty parent paragraph spans.
+    paragraph_ranges = []
+    for match in re.finditer(r'(?:[^\n]|\n(?!\s*\n))+', baseline):
+        value = match.group()
+        if value.strip():
+            paragraph_ranges.append((match.start() + len(value) - len(value.lstrip()),
+                                     match.end() - len(value) + len(value.rstrip())))
     targets, occupied, occupied_regions, ids = [], [], [], set()
     for supplied in plan['targets']:
         row = copy.deepcopy(supplied)
@@ -225,8 +233,8 @@ def _targets(plan, baseline, accepted, evidence, rejected):
         end = start + len(before)
         if any(start < b and end > a or start == end == a == b for a, b in occupied):
             raise ValueError('Overlapping revision targets: ' + identifier)
-        touched = [(m.start(), m.end()) for m in re.finditer(r'(?:[^\n]|\n(?!\s*\n))+', baseline)
-                   if m.start() <= start < m.end() or start <= m.start() < end]
+        touched = [(a, b) for a, b in paragraph_ranges
+                   if (start == end and a <= start <= b) or (start < end and a < end and start < b)]
         region = [min((a for a, b in touched), default=start), max((b for a, b in touched), default=end)]
         if any(owner == row['unit_id'] and region[0] < b and region[1] > a
                for owner, a, b in occupied_regions):
@@ -245,7 +253,7 @@ def _targets(plan, baseline, accepted, evidence, rejected):
         row.update(start=start, end=end, target_binding=canonical([row['unit_id'], start, end, anchor]),
                    source_region=region, before_sha256=sha(before), initial_candidate_sha256=sha(after))
         targets.append(row)
-    if not (set().union(*(citekeys(t['after']) for t in targets)) - citekeys(baseline)):
+    if require_new_citations and not (set().union(*(citekeys(t['after']) for t in targets)) - citekeys(baseline)):
         raise ValueError('A new scope requires genuinely added cited scientific evidence')
     for identifier, unit in accepted.items():
         if unit.get('inheritance_eligible', True):
@@ -273,6 +281,39 @@ def _paragraph_map(text, accepted, targets):
                        'accepted_receipts': [{'unit_id': uid, 'path': accepted[uid]['record'],
                                                'sha256': accepted[uid]['record_sha256']} for uid in owners]})
     return result
+
+
+def target_is_abstract(owner,target):
+    """Legacy units may contain an inline Introduction after their Abstract.
+
+    Preserve native unit IDs/receipts; apply the abstract limit only to text
+    actually inside its source span, never the whole accidentally merged unit.
+    """
+    from synthesis_pipeline import is_abstract_heading
+    if not is_abstract_heading(owner['heading']):return False
+    body=owner['body'];anchor=target.get('before') or target.get('insert_after')
+    if not isinstance(anchor,str) or not anchor or body.count(anchor)!=1:return False
+    boundary=len(body)
+    for match in re.finditer(r'\\(?:section|subsection|subsubsection)\*?(?:\[[^\]]*\])?\{([^{}]+)\}',body):
+        if not is_abstract_heading(match.group(1)):
+            boundary=match.start();break
+    start=body.index(anchor)
+    end=start+len(anchor)
+    return end<=boundary and (start<boundary or not target.get('after','').strip())
+
+
+def target_contains_abstract(owner,target):
+    """Order a legacy composite abstract/intro delta last without a false limit."""
+    from synthesis_pipeline import is_abstract_heading
+    if not is_abstract_heading(owner['heading']):return False
+    body=owner['body'];anchor=target.get('before') or target.get('insert_after')
+    if not anchor or body.count(anchor)!=1:return False
+    first=re.search(r'\\(?:section|subsection)\*?\{(?:Abstract|abstract)\}',body)
+    if not first:return False
+    following=re.search(r'\\(?:section|subsection|subsubsection)\*?\{(?!Abstract\}|abstract\})[^{}]+\}',body[first.end():])
+    stop=first.end()+following.start() if following else len(body)
+    start=body.index(anchor);end=start+len(anchor)
+    return start<stop and end>first.end()
 
 
 def prepare_revision(run, authorization, plan, evidence):
@@ -383,6 +424,9 @@ class RevisionScope:
         for name, digest in self.manifest['parent_files'].items():
             if file_sha(run / name) != digest:
                 raise ValueError('Parent artifact changed: ' + name)
+        if self.manifest.get('successor_parent'):
+            from revision_successor import verify_successor
+            verify_successor(self.manifest)
         transport = Path(self.manifest['transport_root'])
         journal = transport / 'requests.jsonl'
         prefix = journal.read_bytes()[:self.manifest['journal_prefix_bytes']] if journal.exists() else b''
@@ -523,9 +567,15 @@ class RevisionScope:
                          'paragraph_options': paragraph_options(candidate),
                          'evidence': [s for s in evidence['studies'] if s['citekey'] in
                                       set(target['new_evidence_keys']) | citekeys(candidate)]})
-            from synthesis_pipeline import is_abstract_heading
-            if is_abstract_heading(self.manifest['accepted_units'][target['unit_id']]['heading']):
+            from revision_figures import drawing_context
+            drawings=drawing_context(evidence,candidate)
+            if drawings:rows[-1]['scientific_figures']=drawings
+            if target_is_abstract(self.manifest['accepted_units'][target['unit_id']],target):
                 rows[-1]['publication_constraints']={'paragraphs':1,'maximum_english_words':180,'preferred_english_words':[120,160]}
+            if target_contains_abstract(self.manifest['accepted_units'][target['unit_id']],target):
+                from revision_abstract_context import current_body_context
+                rows[-1]['current_accepted_body_context']=current_body_context(self,identifier)
+                rows[-1]['abstract_policy']='Apply one paragraph and at most180 English words to the actual Abstract subsection only. A historical composite target can also contain an Introduction; independently review that changed prose without imposing the abstract length on it.'
         return rows
 
     def _review_payload(self, ids):
@@ -662,13 +712,18 @@ class RevisionScope:
 
     def _review_pending(self, call, repair, batch_size):
         from response_helpers import parse_json_response
-        for _ in range(2):
+        # Two body attempts plus a dependent abstract stage. Per-target writer
+        # and reviewer reservations remain exactly two; this adds no retry.
+        for _ in range(3):
             ready = []
+            body_pending=any(not self.state['revision_targets'][t['id']]['accepted']
+                for t in self.manifest['targets'] if not target_contains_abstract(self.manifest['accepted_units'][t['unit_id']],t))
             for target in self.manifest['targets']:
                 identifier = target['id']
                 record = self.state['revision_targets'][identifier]
                 if record['accepted'] or self.used(identifier, 'reviewer') >= 2:
                     continue
+                if body_pending and target_contains_abstract(self.manifest['accepted_units'][target['unit_id']],target):continue
                 previous = record['history'][-1] if record['history'] else None
                 if previous and not previous.get('protocol_error') and previous['candidate_sha256'] == record['candidate_sha256']:
                     if not repair or self.used(identifier, 'writer') >= 2:
@@ -740,6 +795,10 @@ class RevisionScope:
                     row.pop('context_after', None)
                     row.pop('accepted_predecessor', None)
                     row.pop('paragraph_options', None)
+                    # The complete current article is reconstructed from all
+                    # changed rows plus retained_context below. The abstract's
+                    # already reviewed body snapshot would duplicate it here.
+                    row.pop('current_accepted_body_context', None)
                     row['independent_review_receipt'] = next(h['binding'] for h in reversed(
                         self.state['revision_targets'][row['id']]['history']) if h.get('accepted'))
                     row['evidence_refs'] = []

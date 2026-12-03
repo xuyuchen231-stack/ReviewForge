@@ -125,6 +125,9 @@ def _code_files():
     files={Path('reviewforge-runtime')/p.name:p for p in ROOT.glob('*.py')}
     requirements=ROOT/'requirements.txt'
     if requirements.is_file():files[Path('reviewforge-runtime/requirements.txt')]=requirements
+    resource=ROOT/'resources/portable_fonts_manifest.json'
+    if not resource.is_file():raise ValueError('Portable font identity manifest is missing')
+    files[Path('reviewforge-runtime/resources/portable_fonts_manifest.json')]=resource
     companion=ROOT.parent/'reviewforge/scripts'
     for p in companion.glob('*.py'):files[Path('reviewforge/scripts')/p.name]=p
     if not all(Path('reviewforge/scripts')/name in files for name in ('campaign_state.py','evidence_packet.py')):
@@ -156,6 +159,8 @@ def _prepare(directory,profile,original,manifest,scope,delivery):
     native['runtime_files']=runtime_fingerprint(frozen)
     native['standalone_companion_files']={str(p.relative_to(launch/'source')).replace('\\','/'):file_sha(p)
         for p in (launch/'source/reviewforge/scripts').glob('*.py')}
+    native['standalone_resource_files']={name:sha for name,sha in checks.items()
+        if name.startswith('reviewforge-runtime/resources/')}
     worker=launch/'worker_entry.py'
     script="import sys\nfrom pathlib import Path\nsys.dont_write_bytecode=True\nHERE=Path(__file__).resolve().parent\nsys.path.insert(0,str(HERE/'source/reviewforge-runtime'))\nfrom standalone_launcher import run_prepared\nrun_prepared(HERE)\n"
     if worker.exists() and worker.read_text(encoding='utf-8')!=script:raise ValueError('Standalone worker changed')
@@ -208,6 +213,10 @@ def run_prepared(job_directory):
         for p in (ROOT.parent/'reviewforge/scripts').glob('*.py')}
     if actual!=manifest.get('standalone_companion_files'):
         raise ValueError('Frozen companion scripts changed')
+    for name,expected in manifest.get('standalone_resource_files',{}).items():
+        relative=Path(name)
+        if (relative.is_absolute() or '..' in relative.parts or
+                file_sha(job/'source'/relative)!=expected):raise ValueError('Frozen public runtime resource changed')
     result=execute_job(job)
     print(json.dumps(result,ensure_ascii=False),flush=True)
     return result
