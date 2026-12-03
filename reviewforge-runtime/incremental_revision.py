@@ -573,6 +573,18 @@ class RevisionScope:
             if target_is_abstract(self.manifest['accepted_units'][target['unit_id']],target):
                 rows[-1]['publication_constraints']={'paragraphs':1,'maximum_english_words':180,'preferred_english_words':[120,160]}
             if target_contains_abstract(self.manifest['accepted_units'][target['unit_id']],target):
+                # The full current accepted body below already supplies the
+                # comparison context, while the complete candidate supplies any
+                # same-request Introduction passage. Re-sending predecessor or
+                # local paragraph context duplicates that exact text and can
+                # push this single review over the bounded request limit. Keep
+                # the predecessor's immutable hash; the candidate and source
+                # evidence remain complete and are still independently reviewed.
+                rows[-1]['accepted_predecessor_sha256']=sha(rows[-1].pop('accepted_predecessor'))
+                rows[-1]['accepted_predecessor_policy']=(
+                    'Exact predecessor remains in the immutable scope plan, bound by SHA-256. It is omitted because the current article context, separate unaccepted candidate, and actual changed-body receipts are supplied. Review the candidate and cited primary evidence; do not infer approval or judge unshown predecessor wording.')
+                for redundant in ('context_before','context_after'):
+                    rows[-1].pop(redundant,None)
                 from revision_abstract_context import current_body_context
                 rows[-1]['current_accepted_body_context']=current_body_context(self,identifier)
                 rows[-1]['abstract_policy']='Apply one paragraph and at most180 English words to the actual Abstract subsection only. A historical composite target can also contain an Introduction; independently review that changed prose without imposing the abstract length on it.'

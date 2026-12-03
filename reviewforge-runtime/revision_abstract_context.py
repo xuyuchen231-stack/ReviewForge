@@ -28,13 +28,46 @@ def current_body_context(scope,abstract_id):
     text=(scope.directory/'baseline.tex').read_text(encoding='utf-8')
     for target in sorted(scope.manifest['targets'],key=lambda t:t['start'],reverse=True):
         text=text[:target['start']]+scope.state['revision_targets'][target['id']]['candidate']+text[target['end']:]
+    assembled_sha256=sha(text)
     headings=list(re.finditer(r'\\(?:section|subsection|subsubsection)\*?(?:\[[^\]]*\])?\{([^{}]+)\}',text))
     for index,match in enumerate(headings):
         if match.group(1).strip().lower()=='abstract':
             stop=headings[index+1].start() if index+1<len(headings) else len(text)
             text=text[:match.start()]+text[stop:];break
     text=text.split(r'\begin{document}',1)[-1].split(r'\begin{thebibliography}',1)[0]
-    return {'text':text,'sha256':sha(text),'baseline_source_sha256':scope.manifest['baseline_source_sha256'],
-        'actual_changed_body_review_receipts':receipts,
+
+    # A legacy abstract target can also contain changed Introduction prose.
+    # That prose is already present in the same request's candidate, so remove
+    # only that exact, hash-bound substring from the comparison context. The
+    # complete candidate remains in the reviewer row and is still independently
+    # reviewed; no prose or source evidence is truncated.
+    if not any(t['id']==abstract_id for t in scope.manifest['targets']):
+        raise ValueError('Abstract target is not present in the immutable scope manifest')
+    candidate=scope.state['revision_targets'][abstract_id]['candidate']
+    candidate_headings=list(re.finditer(r'\\(?:section|subsection|subsubsection)\*?(?:\[[^\]]*\])?\{([^{}]+)\}',candidate))
+    abstract_index=next((i for i,m in enumerate(candidate_headings)
+                         if m.group(1).strip().lower()=='abstract'),None)
+    same_request_tail=''
+    if abstract_index is not None:
+        next_heading=next((m for m in candidate_headings[abstract_index+1:]
+                           if m.group(1).strip().lower()!='abstract'),None)
+        if next_heading is not None:
+            same_request_tail=candidate[next_heading.start():]
+            occurrences=text.count(same_request_tail)
+            if occurrences!=1:
+                raise ValueError('Same-request composite passage is not uniquely bound in current-body context')
+            text=text.replace(same_request_tail,'',1)
+
+    return {'text':text,'sha256':sha(text),'assembled_current_body_sha256':assembled_sha256,
+        'same_request_nonabstract_sha256':sha(same_request_tail) if same_request_tail else None,
+        'same_request_nonabstract_chars':len(same_request_tail),
+        'baseline_source_sha256':scope.manifest['baseline_source_sha256'],
+        # These four values are locally verified before serialization. Keep
+        # the wire representation positional so each receipt remains complete
+        # without repeating long JSON property names dozens of times.
+        'receipt_fields':['target_id','candidate_sha256','request_binding','response_sha256'],
+        'actual_changed_body_review_receipts':[
+            [r['id'],r['candidate_sha256'],r['request_binding'],r['response_sha256']]
+            for r in receipts],
         'same_request_unaccepted_composite_target':abstract_id,
-        'instruction':'This is the exact current assembled body. Other changed body targets have the actual independent receipts listed; inherited context remains immutable. If this same abstract target also changes an Introduction because of a legacy inline heading, that portion is NOT inherited approval: independently review it in this request along with the abstract. Assess whether the abstract faithfully synthesizes the current body. Reuse other actual reviews; do not repeat their source review or infer expert approval.'}
+        'instruction':'Exact assembled article excluding the Abstract and this target’s changed non-abstract text; its complete candidate is supplied in this request and is unaccepted, so review it independently. Receipt rows use receipt_fields and are actual verified reviews; reuse them without repeating source review. Check the abstract against the article and candidate; do not infer expert approval.'}
