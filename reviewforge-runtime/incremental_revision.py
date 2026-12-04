@@ -775,6 +775,47 @@ class RevisionScope:
                 'previous_validation_error':error,'new_api_requests':0})
             record.update(accepted=True,last_result='model_review_passed')
             recovered.append(identifier)
+        global_record=self.state.get('revision_targets',{}).get('delta_consistency')
+        if global_record and not global_record.get('accepted'):
+            previous=global_record.get('history',[])[-1] if global_record.get('history') else {}
+            binding=previous.get('binding')
+            if (previous.get('protocol_error') and binding
+                    and previous.get('candidate_sha256')==self._assembled_candidate_sha256()):
+                request_path=self.directory/'requests'/(str(binding)+'.json')
+                response_path=self.directory/'responses'/(str(binding)+'.json')
+                request=read(request_path);response=read(response_path)
+                reservation=self._reservations().get(binding,{})
+                request_state=self.state.get('revision_requests',{}).get(binding,{})
+                payload=request.get('payload',{})
+                complete=(request_state.get('status')=='RETURNED'
+                    and reservation.get('role')=='reviewer' and reservation.get('ids')==['delta_consistency']
+                    and request.get('binding')==binding and request.get('role')=='reviewer'
+                    and request.get('ids')==['delta_consistency']
+                    and payload.get('review_kind')=='delta_consistency'
+                    and payload.get('candidate_sha256')==previous.get('candidate_sha256')
+                    and response.get('binding')==binding
+                    and response.get('text_sha256')==sha(response.get('text',''))
+                    and response.get('finish_reason')!='length'
+                    and not self.state.get('active_revision_request'))
+                if complete:
+                    try:
+                        original=parse_json_response(response.get('text',''))[0]
+                        normalized_verdict=reconcile_resolved_global_verdict(original)
+                    except (ValueError,TypeError,IndexError):
+                        normalized_verdict=None
+                    if (isinstance(normalized_verdict,dict)
+                            and normalized_verdict.get('accepted') is True
+                            and normalized_verdict.get('issues')==[]
+                            and all(normalized_verdict.get('checks',{}).get(key) is True for key in CHECKS)
+                            and not normalized_verdict.get('evidence_requests')):
+                        global_record['history'].append({'binding':binding,
+                            'candidate_sha256':previous['candidate_sha256'],'review':normalized_verdict,
+                            'accepted':True,'protocol_error':False,'origin':'local_protocol_revalidation',
+                            'actual_response_sha256':file_sha(response_path),
+                            'previous_validation_error':previous.get('review',{}).get('issues',[]),
+                            'new_api_requests':0})
+                        global_record.update(accepted=True,accepted_source_sha256=previous['candidate_sha256'])
+                        recovered.append('delta_consistency')
         if recovered:self.save()
         return recovered
 
