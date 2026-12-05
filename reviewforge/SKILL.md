@@ -485,6 +485,10 @@ or journal readiness.
 
 ### Original scientific-figure contract
 
+For figure redesigns, use [figure storyboard and rendered critique](references/figure-storyboard-and-critique.md)
+before drawing. Bind visual objects, localized labels and connections to the source
+and use the existing final-size inspection to evaluate actual rendered panels.
+
 Use original local drawing code, not Vivid code, templates or assets (its license
 requires separate permission for adaptation). Borrow only general workflow ideas:
 choose the scientific question and route first, use distinct a-d panel roles,
