@@ -302,6 +302,11 @@ def journaled_transport_root(api,state):
 
 def checkpoint_call(api,state,path,system,payload,role,existing_reservation_sequence=None,existing_reservation_proof=None):
     visual=isinstance(payload,dict) and 'visual_request' in payload
+    evidence_image = payload.get('translation_evidence_image') if isinstance(payload, dict) else None
+    if evidence_image and (visual or role != 'reviewer' or not state.get('revision_scope')
+                           or not state.get('active_revision_delivery_request')):
+        raise ValueError('Source evidence image requires an admitted translation review')
+    uses_images = visual or bool(evidence_image)
     if visual:
         from visual_review import validate_checkpoint_visual
         validate_checkpoint_visual(state,path,system,payload,role)
@@ -347,24 +352,25 @@ def checkpoint_call(api,state,path,system,payload,role,existing_reservation_sequ
     api.request_stage='preparation' if preparation else ('coherence' if coherence else 'manuscript')
     api.request_provider=os.environ.get('RF_PREPARATION_PROVIDER','primary') if preparation else (os.environ.get('RF_COHERENCE_PROVIDER','primary') if coherence else None)
     api.request_model=(os.environ.get('RF_COHERENCE_MODEL') or getattr(api,'reviewer_model',getattr(api,'model',None))) if coherence else ((os.environ.get('RF_PREPARATION_MODEL') or getattr(api,'reviewer_model',None)) if preparation else None)
-    if visual:api.request_model=payload['visual_request']['model']
+    if uses_images:api.request_model=(evidence_image or payload['visual_request'])['model']
     request_budget=600 if whole_unit else 180
     from evidence_transport import encode_context_payload
     encoded_payload=encode_context_payload(payload)
     vision_content=None
     wire_input_chars=len(system)+len(encoded_payload)
-    if visual:
+    if uses_images:
         from multimodal_request import build_content,MAX_BYTES
-        vision_content=build_content(payload['visual_request']['root'],payload['visual_request']['images'],encoded_payload)
+        images = evidence_image or payload['visual_request']
+        vision_content=build_content(images['root'],images['images'],encoded_payload)
         vision_wire=json.dumps(vision_content,ensure_ascii=False)
         if len(system.encode('utf-8'))+len(vision_wire.encode('utf-8'))>MAX_BYTES-2048:
             raise ValueError('Intact multimodal native request exceeds 4 MiB')
         wire_input_chars=len(system)+len(vision_wire)
     state['request_budget_seconds']=int(min(request_budget,remaining));state['request_payload_bytes']=len(encoded_payload.encode('utf-8'));state['request_original_bytes']=original_bytes
     state['request_input_bytes_saved']=original_bytes-state['request_payload_bytes']
-    if visual:
+    if uses_images:
         state['request_payload_bytes']=len(vision_wire.encode('utf-8'))
-        state['request_image_count']=len(payload['visual_request']['images'])
+        state['request_image_count']=len(images['images'])
     state['request_table_bytes_saved']=before_table_bytes-state['request_payload_bytes']
     reservation_sequence=existing_reservation_sequence
     state['last_request_binding']=digest(json.dumps([system,encoded_payload,role],ensure_ascii=False,separators=(',',':')))
@@ -411,12 +417,12 @@ def checkpoint_call(api,state,path,system,payload,role,existing_reservation_sequ
         state['last_request_role']=role;state['last_request_started']=time.time();atomic_json(path,state)
         api.call_timeout=request_budget;api.request_timeout=max(1,int(min(300 if whole_unit else 150,left)))
         api.deadline=min(budget,time.time()+request_budget)
-        if not physical_mode and transport_root is None and not visual:return api.chat(system,encoded_payload,role=role)
-        missing=object();names=['transport_request_binding']+(['transport_tracker'] if tracker is not None else [])+(['_reviewforge_vision'] if visual else [])
+        if not physical_mode and transport_root is None and not uses_images:return api.chat(system,encoded_payload,role=role)
+        missing=object();names=['transport_request_binding']+(['transport_tracker'] if tracker is not None else [])+(['_reviewforge_vision'] if uses_images else [])
         previous={name:getattr(api,name,missing) for name in names}
         api.transport_request_binding=retry_binding
         if tracker is not None:api.transport_tracker=tracker
-        if visual:api._reviewforge_vision={'content':vision_content,'text_sha256':hashlib.sha256(encoded_payload.encode('utf-8')).hexdigest()}
+        if uses_images:api._reviewforge_vision={'content':vision_content,'text_sha256':hashlib.sha256(encoded_payload.encode('utf-8')).hexdigest()}
         try:return api.chat(system,encoded_payload,role=role)
         finally:
             for name,value in previous.items():

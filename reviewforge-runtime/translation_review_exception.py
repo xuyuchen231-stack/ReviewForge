@@ -32,6 +32,17 @@ def _canonical(value):
 def _restore(unit, text):
     return TOKEN.sub(lambda m: unit['saved'][int(m.group()[9:15])], text)
 
+def source_adjudication_already_reserved(directory, state, unit_id):
+    for grant_sha, reservation in state.get('authorized_review_grants', {}).items():
+        if unit_id in reservation.get('ids', []):
+            path = Path(directory) / 'authorized_review_grants' / (grant_sha + '.json')
+            saved = json.loads(path.read_text(encoding='utf-8'))
+            if _canonical(saved['authorization']) != grant_sha or saved['reservation'] != reservation:
+                raise ValueError('Existing authorized review grant changed')
+            if saved['authorization'].get('primary_evidence'):
+                return True
+    return False
+
 
 def _payload(units, state, context, grant, grant_sha):
     rows, neighbors = [], {}
@@ -78,6 +89,13 @@ def review_authorized(units, context, directory, grant, call, recovery=None):
     if not isinstance(scope, dict) or not 1 <= len(scope) <= 3 or not set(scope) <= set(mapping):
         raise ValueError('Invalid authorized review scope')
     grant_sha = _canonical(grant)
+    evidence = grant.get('primary_evidence')
+    if evidence:
+        from multimodal_request import build_content, VISION_MODELS
+        if (len(scope) != 1 or evidence.get('model') not in VISION_MODELS
+                or len(evidence.get('images', [])) != 1 or not evidence.get('excerpt')):
+            raise ValueError('Source adjudication requires one unit and one evidence page')
+        build_content(evidence['root'], evidence['images'], 'Validate exact source page bytes')
     grant_path = directory/'authorized_review_grants'/(grant_sha+'.json')
     known = state.get('authorized_review_grants', {}).get(grant_sha)
     for key, bound in scope.items():
@@ -89,11 +107,28 @@ def review_authorized(units, context, directory, grant, call, recovery=None):
                 or record.get('candidate_sha256') != bound['candidate_sha256']
                 or not validate_translation(unit['source'], record.get('candidate'))[0]):
             raise ValueError('Authorized pair or original allowance changed')
-        if known is None and (record.get('accepted') or budget_used(record, 'reviewer') != 2
-                              or record.get('authorized_reviews')):
-            raise ValueError('Only an exact exhausted unaccepted pair may receive this one review')
+        if known is None:
+            old_extra = record.get('authorized_reviews', [])
+            if record.get('accepted') or budget_used(record, 'reviewer') != 2 + (len(old_extra) if evidence else 0):
+                raise ValueError('Only an exact exhausted unaccepted pair may receive this one review')
+            if evidence:
+                prior_binding = evidence['prior_rejection_binding']
+                normal_ids = record.get('reviews', []) + record.get('recovery_reviews', [])
+                if (source_adjudication_already_reserved(directory, state, key)
+                        or (old_extra != [prior_binding] if old_extra else prior_binding not in normal_ids) or not any(
+                        row.get('review') == prior_binding and row.get('accepted') is False
+                        and row.get('candidate_sha256') == bound['candidate_sha256']
+                        for row in record['history'])):
+                    raise ValueError('Source adjudication requires the exact saved rejection')
+            elif old_extra:
+                raise ValueError('An ordinary supplemental review was already reserved')
     if known is None:
         payload = _payload(units, state, context, grant, grant_sha)
+        if evidence:
+            payload['primary_evidence'] = evidence
+            payload['source_task'] = ('Adjudicate this one pair using the attached original Table 4 and Figure 6. '
+                                      'Match the biomass errors to the switch times in the original table. '
+                                      'Return the standard per-unit verdict.')
         ids = [row['id'] for row in payload['units']]
         key = sha(json.dumps([SYSTEM, payload, 'reviewer'], ensure_ascii=False, sort_keys=True))
         kept = {i: _canonical(r) for i,r in state['units'].items() if i not in scope}
@@ -140,7 +175,7 @@ def review_authorized(units, context, directory, grant, call, recovery=None):
             raise ValueError('Original translation rejection history changed')
         if not state['requests'][key].get('applied') and r.get('rejected_candidate_sha256')!=original.get('rejected_candidate_sha256'):
             raise ValueError('Original rejected pair binding changed')
-        if r.get('authorized_reviews') != [key] or any(r.get(name, []) != value for name,value in known['original_review_lists'][i].items()):
+        if r.get('authorized_reviews') != original.get('authorized_reviews', []) + [key] or any(r.get(name, []) != value for name,value in known['original_review_lists'][i].items()):
             raise ValueError('Original or supplemental review accounting changed')
         row = next(row for row in request['payload']['units'] if row['id'] == i)
         if row['en'] != _restore(mapping[i],mapping[i]['source']) or row['zh'] != _restore(mapping[i],r['candidate']):

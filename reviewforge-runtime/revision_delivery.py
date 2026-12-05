@@ -192,6 +192,29 @@ def _classification(units, parent_units, proofs, workflow, historical_sources=()
     return rows
 
 
+def restore_float_boundary_spacing(english, context, parent_units):
+    """Restore surplus blank lines after a closed float to reuse exact receipts."""
+    current = [actual(unit) for unit in document_units(english, context)]
+    predecessors = {}
+    for unit in parent_units:
+        text = actual(unit)
+        predecessors.setdefault(text.rstrip('\n'), set()).add(text)
+    updated, expected = english, list(current)
+    for index, text in enumerate(current):
+        core = text.rstrip('\n')
+        matches = predecessors.get(core, set())
+        if text in matches or len(matches) != 1 or not re.search(r'\\end\{(?:figure|table)\*?\}$', core):
+            continue
+        previous = next(iter(matches))
+        if min(len(text), len(previous)) - len(core) < 2 or updated.count(text) != 1:
+            continue
+        updated = updated.replace(text, previous, 1)
+        expected[index] = previous
+    if updated != english and [actual(unit) for unit in document_units(updated, context)] != expected:
+        raise ValueError('Restoring accepted float spacing changed other translation boundaries')
+    return updated
+
+
 def prepare_delivery(scope_directory, bibliography_path, literature_path, directory=None,
                      requirements=None, assets=None, figure_pairs=None):
     """Offline immutable preparation. Does not create a provider or issue requests.
@@ -223,6 +246,7 @@ def prepare_delivery(scope_directory, bibliography_path, literature_path, direct
         raise ValueError('A source-bound bibliographic library is required')
     english = bibliography(io_path(science).read_text(encoding='utf-8'),
                            io_path(bibliography_path).read_text(encoding='utf-8'), literature)
+    english = restore_float_boundary_spacing(english, context, parent_units)
     policy = dict(DEFAULT, **(requirements or {}))
     audit_result = audit(english, policy, literature, 'en')
     if audit_result['status'] != 'PASS':
@@ -368,8 +392,7 @@ class RevisionDelivery:
                 'directory': str(self.directory), 'manifest_sha256': digest(self.directory / 'manifest.json'),
                 'binding': self.manifest['binding'], 'request_binding': key}
             scope.save()
-            wire = {'translation_request': encode_context_payload(payload,
-                        revised_field='after' if role == 'reviewer' else None)}
+            wire = _translation_wire(payload, role)
             text = checkpoint_call(api, scope.state, scope.path, system, wire, role)
             response = {'binding': key, 'text': text, 'finish_reason': getattr(api, 'last_finish_reason', None)}
             # Save immediately at the transport boundary, before returning to the
@@ -543,6 +566,18 @@ def localize_figures(tex, pairs):
                        'scientific_approval_created': False}
 
 
+def _translation_wire(payload, role):
+    from evidence_transport import encode_context_payload
+    wire = {'translation_request': encode_context_payload(
+        payload, revised_field='after' if role == 'reviewer' else None)}
+    evidence = payload.get('primary_evidence')
+    if evidence:
+        if role != 'reviewer' or not payload.get('authorized_translation_review'):
+            raise ValueError('Evidence image requires a reserved authorized review')
+        wire['translation_evidence_image'] = {k: evidence[k] for k in ('root', 'images', 'model')}
+    return wire
+
+
 def validate_checkpoint_delivery(state, path, payload, role, transport_root=None):
     """Admission proof for an already-reserved native translation exchange."""
     cap = state.get('active_revision_delivery_request', {})
@@ -560,8 +595,7 @@ def validate_checkpoint_delivery(state, path, payload, role, transport_root=None
             or request.get('binding') != key or request.get('role') != role
             or workflow.get('requests', {}).get(key, {}).get('status') != 'RESERVED'
             or workflow['requests'][key].get('ids') != request.get('ids')
-            or payload != {'translation_request': encode_context_payload(request['payload'],
-                           revised_field='after' if role == 'reviewer' else None)}):
+            or payload != _translation_wire(request['payload'], role)):
         raise ValueError('Native send requires the exact bound reserved revision translation request')
     if transport_root is not None and Path(transport_root).resolve() != Path(delivery.manifest['transport_root']).resolve():
         raise ValueError('Revision delivery physical transport root changed')

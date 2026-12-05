@@ -199,6 +199,17 @@ def execute_job(job):
                 delivery=prepare_delivery(scope.directory,manifest['inputs']['bibliography']['path'],
                     manifest['inputs']['literature']['path'],directory=delivery_path,
                     assets=assets['assets'],figure_pairs=assets.get('figure_pairs'))
+            grant = manifest['inputs'].get('translation_review_authorization')
+            if grant:
+                from translation_review_exception import review_authorized
+                status('REVIEWING_AUTHORIZED_TRANSLATION_UNIT')
+                units, _, _ = delivery.units_and_priors()
+                reviewed = review_authorized(
+                    units, delivery.manifest['parent_translation_context'], delivery.workflow,
+                    read(grant['path']), delivery.sender(api))
+                if reviewed['status'] != 'PASS':
+                    status('NEEDS_ATTENTION', unresolved=reviewed['unresolved'])
+                    return {'status': 'NEEDS_ATTENTION', 'unresolved': reviewed['unresolved']}
             translated=delivery.translate(delivery.sender(api));atomic_json(job/'translation_result.json',translated)
             status('COMPILING_BILINGUAL_AND_OVERLEAF')
             exported=delivery.export();atomic_json(job/'export_result.json',exported)

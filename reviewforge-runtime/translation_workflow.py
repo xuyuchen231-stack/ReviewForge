@@ -244,6 +244,33 @@ WHOLE_WRITE_SYSTEM=WRITE_SYSTEM+'''\nUnits can be intentional source windows beg
 ORDERED_REPAIR_SYSTEM=SLOT_SYSTEM+'''\nThis is the existing final writer attempt for ONE complete source window, not independent fragment translation. The units row contains the complete original text and all atoms, plus ordered_sequence and ordered_editable_spans. Plan one faithful Chinese reading of the entire unit before assigning prose to spans. Return JSON {"id":"the exact supplied unit ID","segments":[{"id":"s0","text":"..."},...]}. Supply every requested span exactly once. Fixed atoms are inserted in original source order by code. Preserve every relationship across a fixed atom, including condition, model, citation and metric attribution. Do not emit fixed values in span text. The assembled COMPLETE English/Chinese window will still undergo normal independent review. No review or approval is requested in this writer call.'''
 BOUNDARY_REVIEW_SYSTEM=REVIEW_SYSTEM+'''\nSome units are intentional windows whose English and Chinese start or end mid-sentence. Use read_only_boundary_context to check the continuation, but never require translation of text outside the supplied unit. Context neighbors are not review targets; output decisions only for units. A context translation can still be pending and is not an approval authority. All actual omissions, shifted metric/experiment attribution and scientific conflicts inside the target still fail.'''
 
+COMPACT_ORDERED_REPAIR_SYSTEM = SLOT_SYSTEM + '''
+The single units row has the exact unit ID and complete ordered_sequence.
+Each entry contains one editable sN span, a fixed atom value, or literal text.
+Read all entries in order. Return {"id":"exact unit ID","segments":[{"id":"s0","text":"..."}]}.
+Preserve every condition, qualification, quantity association and table cell.
+'''
+COMPACT_BOUNDARY_REVIEW_SYSTEM = BOUNDARY_REVIEW_SYSTEM + '''
+Resolve a boundary_context ID against units first, then read_only_boundary_context.
+The same target already in units is supplied only once.
+'''
+
+
+def compact_ordered_row(identifier, slots, reason):
+ row={'id':identifier,'ordered_sequence':slots['sequence']}
+ if reason:row['fault_hint']=reason[:600]
+ return row
+
+
+def parse_ordered_slots(raw, identifier):
+ response=parse_json_response(raw)[0]
+ if isinstance(response,dict) and set(response)=={'units'} and isinstance(response['units'],list) and len(response['units'])==1:
+  response=response['units'][0]
+ if not isinstance(response,dict) or set(response)!={'id','segments'} or response['id']!=identifier or not isinstance(response['segments'],list):
+  raise ValueError('Ordered recovery unit identity changed')
+ return response
+
+
 def _batches(rows,limit=6500,count=3):
  batch=[];size=0
  for row in rows:
@@ -260,7 +287,7 @@ def _write_row(i,packed,reason):
   row['fault_hint']=reason[:600]
  return row
 
-def review_payload(units,state,context,ids):
+def review_payload(units,state,context,ids,share_targets=False):
  """Bind adjacent source windows as read-only context, not extra review units."""
  rows=[];neighbors={};wanted=set(ids)
  for n,u in enumerate(units):
@@ -271,6 +298,8 @@ def review_payload(units,state,context,ids):
        ('next',n+1,n+1<len(units) and not u['source'].endswith('\n\n'))]:
    if not needed:continue
    other=units[index];saved=state['units'][other['id']]
+   row['boundary_context'][direction]=other['id']
+   if share_targets and other['id'] in wanted:continue
    raw=lambda text:TOKEN.sub(lambda m:other['saved'][int(m.group()[9:15])],text)
    context_row={'en':raw(other['source']),'source_sha256':source_contract(other),
        'scope':'Read-only continuation context; no separate review requested',
@@ -278,11 +307,21 @@ def review_payload(units,state,context,ids):
    candidate=saved.get('candidate')
    if isinstance(candidate,str) and validate_translation(other['source'],candidate)[0]:
     context_row.update(zh=raw(candidate),candidate_sha256=sha(candidate))
-   row['boundary_context'][direction]=other['id'];neighbors[other['id']]=context_row
+   neighbors[other['id']]=context_row
   rows.append(row)
  if [r['id'] for r in rows]!=list(ids):raise ValueError('Review targets changed source order')
  return {'context':context,'units':rows,'read_only_boundary_context':neighbors}
 
+def review_envelope(units,state,context,ids):
+ from evidence_transport import encode_context_payload
+ original=review_payload(units,state,context,ids)
+ compact=review_payload(units,state,context,ids,share_targets=True) if len(ids)>1 else original
+ system,payload=BOUNDARY_REVIEW_SYSTEM,original
+ def wire_size(prompt,body):
+  return len(prompt)+len(encode_context_payload(body,revised_field='after'))
+ if compact!=original and wire_size(COMPACT_BOUNDARY_REVIEW_SYSTEM,compact)<wire_size(system,original):
+  system,payload=COMPACT_BOUNDARY_REVIEW_SYSTEM,compact
+ return {'system':system,'payload':payload,'ids':list(ids)}
 def run_units(units,call,directory,context,historical=None,deadline=None,recovery=None):
  from autonomous_review import RunLock
  with RunLock(Path(directory)/'workflow.lock'):
@@ -477,11 +516,11 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
    reviews.append(i)
   fresh=[];batch=[]
   for i in reviews:
-   trial=review_payload(units,state,context,batch+[i])
+   trial=review_envelope(units,state,context,batch+[i])['payload']
    if batch and (len(batch)>=3 or len(json.dumps(trial,ensure_ascii=False))>10000):
-    fresh.append({'system':BOUNDARY_REVIEW_SYSTEM,'payload':review_payload(units,state,context,batch),'ids':batch});batch=[]
+    fresh.append(review_envelope(units,state,context,batch));batch=[]
    batch.append(i)
-  if batch:fresh.append({'system':BOUNDARY_REVIEW_SYSTEM,'payload':review_payload(units,state,context,batch),'ids':batch})
+  if batch:fresh.append(review_envelope(units,state,context,batch))
   for request in pending_reviews+fresh:
    ids=request['ids']
    rejected=[i for i in ids if sha(state['units'][i]['candidate'].strip())==state['units'][i].get('rejected_candidate_sha256')]
@@ -521,25 +560,22 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
      # Keep the complete source window and atom meanings visible while making
      # source order a code invariant. This spends the same remaining writer
      # attempt, then reviews the fully assembled pair, never isolated spans.
-     row=_write_row(i,packs[i],r.get('reason',''))
-     row.update(ordered_sequence=slots['sequence'],ordered_editable_spans=slots['editable'],requested_ids=list(slots['editable']))
-     system=ORDERED_REPAIR_SYSTEM;payload={'context':context,'units':[row]}
+     row=compact_ordered_row(i,slots,r.get('reason',''))
+     system=COMPACT_ORDERED_REPAIR_SYSTEM;payload={'context':context,'units':[row]}
     raw,key=send(system,payload,'writer',[i],recovery=True)
     try:
      if system in (WRITE_SYSTEM,WHOLE_WRITE_SYSTEM):
       text=parse_writes(raw,[i],partial=True).get(i)
       candidate=unpack_candidate(i,text)
       r['history'].append({'whole_unit_recovery_draft':key,'accepted':False})
-     elif system==ORDERED_REPAIR_SYSTEM:
+     elif system in (ORDERED_REPAIR_SYSTEM,COMPACT_ORDERED_REPAIR_SYSTEM):
       # A valid old whole-unit envelope is equally complete; a bare unbound
       # string is not. Otherwise require the exact JSON unit identity and all
       # source-ordered editable spans before assembling the complete pair.
       complete=parse_writes(raw,[i],partial=True) if '<u' in raw else {}
       if i in complete:candidate=unpack_candidate(i,complete[i])
       else:
-       response=parse_json_response(raw)[0]
-       if not isinstance(response,dict) or response.get('id')!=i or set(response)!={'id','segments'}:
-        raise ValueError('Ordered recovery unit identity changed')
+       response=parse_ordered_slots(raw,i)
        for segment in response.get('segments',[]):
         if isinstance(segment,dict) and isinstance(segment.get('text'),str):segment['text']=metric_repair(i,segment['text'])
        candidate=assemble_slots(packs[i],slots,response)
@@ -565,8 +601,10 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
    if r.get('needs_review') and sha(r['candidate'].strip())==r.get('rejected_candidate_sha256'):
     r['needs_review']=False;save();continue
    if r.get('needs_review') and (budget_used(r,'reviewer')<2 or pending(i,'recovery_reviews')):
-    payload=review_payload(units,state,context,[i])
-    raw,key=send(BOUNDARY_REVIEW_SYSTEM,payload,'reviewer',[i],recovery=True)
+    outstanding=pending_envelopes('reviewer',('recovery_reviews',))
+    saved=next((req for req in outstanding if req['ids']==[i]),None)
+    request=saved or review_envelope(units,state,context,[i])
+    raw,key=send(request['system'],request['payload'],'reviewer',[i],recovery=True)
     try:decision=parse_reviews(raw,[i])[i]
     except ValueError:r['reason']='Recovery review metadata incomplete or conflicting';applied(key);save();continue
     r['history'].append({'review':key,'candidate_sha256':r['candidate_sha256'],**decision});r['needs_review']=False

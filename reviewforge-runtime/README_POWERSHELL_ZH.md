@@ -38,3 +38,25 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "D:\ReviewForge\reviewfo
 或偷偷改跑旧版流程。编译通过与实际视觉检查分别记录，未经检查的版面不会标为通过。
 
 旧的 `run.py`、v4 批处理和九小时启动命令仅用于原有兼容工作区，不是此入口的回退路线。
+# 对单个译文使用原文裁决
+
+独立复核把某个实验条件、表格数值或图中工况对应错时，先核对正式发表的
+PDF。经用户明确批准后，可为已经保存拒绝回执的同一中英对增加一次原文
+裁决。下面的准备命令只读取检查点和本地 PDF，生成绑定原文页图像、该页
+提取文本、旧拒绝和译文哈希的续跑目录。页码从 PDF 的第一页计为 1。
+
+```powershell
+python .\translation_source_adjudication.py prepare --job-directory <现有任务目录> --unit-id <单元ID> --pdf <原文PDF> --page <页码> --output <新续跑目录> --authorization "<用户明确授权原文裁决的原话>"
+.\Run-ReviewForge.ps1 -JobDirectory <新续跑目录>
+```
+
+审稿模型同时收到原文页图像和可检索文本，仅给目标译文出具裁决。已通过的
+单元和原有计数保留。裁决通过后继续编译、逐页检查和导出。重复运行同一续跑
+目录会复用已保存的回执，完整交付会直接返回已验证文件。
+
+本地修订可用 `python .\translation_source_adjudication.py stage --job-directory
+<任务目录> --proposal <JSON提案>`。提案采用 `translation_local_repair.stage_candidates`
+的格式，包含 `workflow_binding`、`context_sha256`、`provenance`（类型
+`app_local_correction`、作者和理由）以及按 ID 索引的 `units`。每个单元
+提供 `candidate`、`candidate_sha256`、`before_sha256`、`source_sha256`。
+修订仅保存为待审核，自动沿用剩余的普通审核额度。已通过的单元会拒绝该操作。

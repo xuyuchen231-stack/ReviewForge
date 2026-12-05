@@ -64,7 +64,17 @@ def _validate(directory,profile,original,manifest):
 
 def _completed(profile,scope,delivery,base):
     proof=profile.get('completion')
-    if not proof:return None
+    if not proof:
+        if not (delivery/'scoped_final_delivery/result.json').is_file():
+            return None
+        from scoped_final_delivery import completed
+        verified = completed(scope, RevisionDelivery(delivery))
+        if not verified or verified.get('status') != 'FINAL_ARTIFACTS_VERIFIED':
+            return None
+        return {'status': 'COMPLETED',
+                'outputs': {name: row['path'] for name, row in verified['files'].items()},
+                'record': str(delivery/'scoped_final_delivery/result.json'),
+                'completed_utc': verified['finished_utc'], 'network_calls': 0}
     if delivery is None:raise ValueError('Completed record has no current bound delivery')
     record_path=_path(base,proof['record_path'])
     if file_sha(record_path)!=proof.get('record_sha256'):raise ValueError('Completed record binding changed')
@@ -144,6 +154,17 @@ def _prepare(directory,profile,original,manifest,scope,delivery):
     native.update(continuation_of={'job_manifest':str(original/'job.json'),'sha256':file_sha(original/'job.json')},
         worker_lock_path=str(job_worker_lock(original,manifest)),
         delivery_directory=str(delivery),parent_modified=False,paid_models=False,email=False,shutdown=False)
+    if 'protocol_clarification' in profile:
+        grant = profile['protocol_clarification']
+        if set(grant) != {'authorization', 'proposal'} or 'protocol_clarification' in manifest:
+            raise ValueError('Expected one standalone protocol clarification grant')
+        native['protocol_clarification'] = {key: str(_path(directory, value)) for key, value in grant.items()}
+        for key, value in native['protocol_clarification'].items():
+            native['inputs']['clarification_' + key] = {'path': value, 'sha256': file_sha(value)}
+    if 'translation_review_authorization' in profile:
+        grant = _path(directory, profile['translation_review_authorization'])
+        native['inputs']['translation_review_authorization'] = {
+            'path': str(grant), 'sha256': file_sha(grant)}
     if (delivery/'manifest.json').is_file():
         native.update(existing_delivery_directory=str(delivery),
                       existing_delivery_manifest_sha256=file_sha(delivery/'manifest.json'))

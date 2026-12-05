@@ -216,7 +216,8 @@ class IncrementalRevisionTests(unittest.TestCase):
             scope.run(call)
             payload = seen[0]
             self.assertTrue(any(row['text'] == 'Accepted qualification.' for row in payload['retained_context']))
-            table = payload['shared_studies']
+            table = {row[0]: dict(zip(payload['shared_study_schemas'][row[1]], row[2:]))
+                     for row in payload['shared_studies']}
             self.assertEqual(table['new']['facts'][0]['excerpt'], 'New reported result.')
             self.assertEqual(payload['changed_units'][0]['evidence_refs'], ['new'])
 

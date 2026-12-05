@@ -167,8 +167,8 @@ def identifier_fragment(source,candidate):
 
 
 def scientific_unit_fragment(text):
-    """SI symbols and labelled mass units only; never ordinary English prose."""
-    unit=r'(?:kg|mg|ug|µg|μg|g|mL|L|mmol|mol|min|h|s)'
+    """Scientific unit symbols and the TeX point unit."""
+    unit=r'(?:kg|mg|ug|µg|μg|g|mL|L|mmol|mol|min|h|s|pt)'
     return bool(re.search(r'\b'+unit+r'\b',text)) and bool(re.fullmatch(r'(?:'+unit+r'|[XSPOCN]|[\s,;/():.+−-])+',text))
 
 
