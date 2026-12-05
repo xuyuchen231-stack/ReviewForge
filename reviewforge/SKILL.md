@@ -427,6 +427,48 @@ Language-only polishing and short transitions do not need an artificial literatu
    neighboring sections do not repeat the same introduction. Recheck every changed
    claim; translate only after the English candidate is stabilized and accepted for use.
 
+### Concept, counterevidence and gap contracts
+
+For a new review or substantive restructure, adapt three useful ideas from
+`scholarly-agent-skills`: a stable concept model, counterargument-first planning,
+and an explicit prior-work-to-contribution comparison. Fold them into the existing
+study registry, synthesis plan and claim/evidence pass; do not create parallel
+ledgers or add model calls/review rounds.
+
+1. **Stabilize concepts that can change the conclusion.** Extend the existing
+   terminology/glossary record only for central or easily conflated concepts. For
+   each, state the meaning used in this review, the closest terms it must not be
+   merged with, preferred English/Chinese labels, scope, and source or equation
+   anchors where relevant. In fermentation reviews this can include MSE versus
+   RMSE, measured versus latent state, and parameter learning versus residual
+   correction. Apply the same distinctions in prose, equations, figures, tables
+   and translation. Revise the record only when evidence or intended meaning
+   changes, then invalidate only dependent cached outputs.
+2. **Preflight central claims against real counterevidence.** Before drafting a
+   central thesis or major comparison, use the existing evidence matrix to note
+   the strongest relevant contrary finding, alternative explanation, and boundary
+   or non-comparable condition. Attach source IDs and locations. If the search finds
+   no counterexample, record the search scope; do not turn that result into proof
+   that none exists. Use the preflight to support, narrow, qualify or leave the
+   claim unresolved. Do not invent an opposing view or require a separate
+   paragraph-level exercise for routine claims.
+3. **Separate field gaps from this review's contribution.** In the existing
+   synthesis plan, distinguish (a) what the located studies establish, (b) which
+   condition, method or comparison remains unsupported in the searched corpus,
+   and (c) what this review contributes versus what future research is proposed
+   to do. Bind each gap statement to corpus coverage and supporting source IDs.
+   Missing metadata, an unlocated paper, or a narrow search is not evidence that
+   a method or study does not exist. Describe absence claims only within the
+   documented search scope.
+
+These contracts apply when concepts, disputed claims or novelty/gap claims are
+material to the requested review. For language-only edits and checkpoint resumes,
+reuse current hash-valid records and apply only the affected contract. Keep review
+verdicts, evidence uncertainty and search limitations in audit records; manuscript
+prose should present the resulting scientific distinctions directly. This adapts
+workflow ideas, not the upstream repository's complete skill set or fixed source
+tiers; source quality remains field- and claim-specific.
+
 ### Runtime selection and limits
 
 `synthesis_pipeline.py init|audit|revise` is the v4.2 candidate workflow; see
