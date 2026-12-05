@@ -157,6 +157,38 @@ needing only cleaning/condensation, use the editorial route. `synthesis_pipeline
 init` creates scaffolding only. Older v3/v4/nine-hour launchers below are compatibility
 routes, not the default for a current major-revision workspace.
 
+## Workflow routing and evaluation coverage
+
+Choose the narrowest complete route: new review, existing-manuscript revision,
+evidence expansion, or translation/export. Load only the references and stage
+instructions needed for that route. For an existing project, resume from its
+validated checkpoint; reuse a stage only when its bound inputs still match, and
+invalidate only downstream outputs affected by changed inputs. Do not launch a
+parallel reconstruction to perform work the current route can resume.
+
+When changing the runtime or its quality rules, maintain one coverage map in the
+existing test/evaluation registry. Map each critical gate to its owning workflow
+stage, required inputs, checker, pass condition, and failure action. Every enforced
+gate must be reachable in its route; every high-cost failure mode must have a
+regression case. Recheck a gate only when its relevant input changed or the later
+stage proves a different property. This keeps required checks visible without
+creating duplicate review loops.
+
+Use offline, source-bound fixtures with paired passing and failing cases to show
+that a check distinguishes correct from incorrect results. Cover citation/source
+support, formula units and terminology, bilingual completeness and value/figure
+parity, verdict consistency, and final-artifact binding where those gates exist.
+Keep fixtures off the live API path; they must not alter request counts, token
+usage, or manuscript review budgets. For narrative synthesis, expected findings
+come from located primary-source evidence and explicit rubrics; use numeric
+benchmarks only when a dataset or source provides independently recomputable
+values. Report uncovered cases instead of implying the whole workflow is tested.
+
+Report deterministic artifact checks, source-grounded behavioral evaluations,
+and expert or author judgment separately. Passing a parser, fixture, compile, or
+layout check does not establish scientific validity, expert approval, or journal
+readiness.
+
 For section or block review, load the original evidence for citations in both versions.
 Keep exact excerpts, source locators and qualifications. The v4 runtime can share
 identical excerpts by reference in a request. For before/after review, share
