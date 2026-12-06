@@ -101,6 +101,23 @@ ReviewForge/
     └── tests/
 ```
 
+## 一个入口，两类论文
+
+在对话中使用 ReviewForge，并说明要写综述还是原创研究。综述模块按问题组织文献和比较证据。原创研究模块以实际数据、实验设计和分析结果为依据撰写 Methods、Results 等部分。已有稿件的翻译、排版或导出可以单独执行。
+
+- [统一入口](reviewforge/SKILL.md)
+- [综述模块](reviewforge/REVIEW.md)
+- [原创研究模块](reviewforge/references/original-research.md)
+- [离线回归检查](reviewforge/references/offline-regression.md)
+
+对于独立组、单一连续终点的研究，在 `reviewforge-runtime` 中执行：
+
+```powershell
+.\Run-OriginalResearch.ps1 -StudyPath .\study.json -DataPath .\observations.csv -OutputDirectory .\study-output
+```
+
+安装 `requirements-research.txt` 和 `requirements-preview.txt`，并将 XeLaTeX 加入 PATH。输入格式见 [PlantGrowth 示例](reviewforge-runtime/examples/plantgrowth-study.json)。流程离线分析并输出英文论文稿 PDF、Overleaf ZIP、矢量图和结构化分析结果。[原创研究模块](reviewforge/references/original-research.md) 有支持的设计和输出说明。
+
 ## 输出与验收
 
 程序预期在本地生成 `workspace/reports/` 中的检查报告；当 LaTeX 编译成功时，PDF 位于 `workspace/output/review_en.pdf` 和 `review_zh.pdf`。请以实际运行日志为准。

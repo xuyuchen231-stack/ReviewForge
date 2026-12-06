@@ -1,3 +1,4 @@
-# Optional executed synthetic benchmark and authored conceptual figures.
+# Optional research analysis, benchmarks and scientific figures.
 numpy>=1.24
 matplotlib>=3.7
+scipy>=1.10

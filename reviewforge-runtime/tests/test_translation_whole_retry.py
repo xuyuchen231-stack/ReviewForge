@@ -5,7 +5,7 @@ from pathlib import Path
 
 from translation_pipeline import mask_tex
 from translation_workflow import (
-    SLOT_SYSTEM, WRITE_SYSTEM, WHOLE_WRITE_SYSTEM, ORDERED_REPAIR_SYSTEM, assemble_slots, budget_used, pack_unit,
+    SLOT_SYSTEM, WRITE_SYSTEM, WHOLE_WRITE_SYSTEM, COMPACT_ORDERED_REPAIR_SYSTEM, assemble_slots, budget_used, pack_unit,
     read_slot_segments, repair_slots, run_units, sha, source_contract,
 )
 
@@ -34,12 +34,11 @@ class WholeRetryTests(unittest.TestCase):
                 return 'a 1111 -'
             if len([row for row in seen if row[2] == 'writer']) == 1:
                 return json.dumps({'segments': rows[:-1]})
-            self.assertEqual(system, ORDERED_REPAIR_SYSTEM)
+            self.assertEqual(system, COMPACT_ORDERED_REPAIR_SYSTEM)
             self.assertNotIn('sequence', payload)
-            self.assertEqual(payload['units'][0]['text'], packed['text'])
+            self.assertNotIn('text',payload['units'][0])
             self.assertEqual(payload['units'][0]['ordered_sequence'],slots['sequence'])
-            self.assertEqual(payload['units'][0]['ordered_editable_spans'],slots['editable'])
-            self.assertEqual(payload['units'][0]['requested_ids'],list(slots['editable']))
+            self.assertNotIn('requested_ids',payload['units'][0])
             return json.dumps({'id':'a','segments':rows})
         with tempfile.TemporaryDirectory() as tmp:
             run_units([unit], call, Path(tmp), 'battery')
@@ -47,7 +46,7 @@ class WholeRetryTests(unittest.TestCase):
             record = state['units']['a']
             self.assertEqual(budget_used(record, 'writer'), 2)
             self.assertEqual(budget_used(record, 'reviewer'), 1)
-            self.assertEqual([row[0] for row in seen if row[2] == 'writer'], [WHOLE_WRITE_SYSTEM, ORDERED_REPAIR_SYSTEM])
+            self.assertEqual([row[0] for row in seen if row[2] == 'writer'], [WHOLE_WRITE_SYSTEM, COMPACT_ORDERED_REPAIR_SYSTEM])
             run_units([unit], lambda *args: self.fail('accepted unit resent'), Path(tmp), 'battery')
 
     def test_unknown_slot_does_not_discard_valid_requested_spans(self):

@@ -156,7 +156,15 @@ For detailed installation and troubleshooting, see **[README_V4_ZH.md](reviewfor
 
 ## Install the ChatGPT Skill
 
-The `reviewforge/` directory contains the skill definition in `SKILL.md`, supporting guidance in `references/`, and agent metadata in `agents/openai.yaml`. Import or install this folder in an environment that supports custom skills. Availability and installation steps depend on your ChatGPT environment.
+The `reviewforge/` directory is a single installable skill. Its [entry point](reviewforge/SKILL.md) loads either the [literature review module](reviewforge/REVIEW.md) or the [original research module](reviewforge/references/original-research.md). [Offline regression checks](reviewforge/references/offline-regression.md) can be run for either manuscript type.
+
+Run a supported original study from PowerShell, in `reviewforge-runtime`:
+
+```powershell
+.\Run-OriginalResearch.ps1 -StudyPath .\study.json -DataPath .\observations.csv -OutputDirectory .\study-output
+```
+
+Install `requirements-research.txt` and `requirements-preview.txt` and put XeLaTeX on PATH. The [PlantGrowth manifest](reviewforge-runtime/examples/plantgrowth-study.json) shows the input format. The offline workflow analyzes an independent-group continuous endpoint and produces an English manuscript PDF, an Overleaf ZIP, a vector figure and machine-readable analysis. The [original research module](reviewforge/references/original-research.md) describes the supported design and outputs.
 
 The Skill helps structure research, evidence assessment and manuscript critique **within a conversation**. It does not itself execute a local Windows program or continue working after the conversation ends. Use the Runtime for local unattended processing.
 

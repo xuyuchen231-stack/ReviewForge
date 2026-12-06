@@ -44,7 +44,8 @@ class ProductionBilingualTests(unittest.TestCase):
     for phrase in ['该电池使用','损耗为','保持不变']:self.assertIn(phrase,payload['units'][0]['zh'])
     return 'a 1111 -'
    if len([r for r,p in calls if r=='writer'])==1:return json.dumps({'segments':[{'id':k,'text':['该电池使用','以及','；损耗为','，而'][n]} for n,k in enumerate(keys[:-1])]})
-   self.assertNotIn('sequence',payload);self.assertEqual(payload['units'][0]['text'],pack_unit(unit['source'],unit['saved'])['text'])
+   self.assertNotIn('sequence',payload);self.assertEqual(payload['units'][0]['ordered_sequence'],slots['sequence'])
+   self.assertNotIn('text',payload['units'][0])
    return '<u id="a">该电池使用[[0]]以及[[1]]；损耗为[[2]]，而[[3]]保持不变。</u>'
   with tempfile.TemporaryDirectory() as d:
    run_units([unit],call,Path(d),'battery')

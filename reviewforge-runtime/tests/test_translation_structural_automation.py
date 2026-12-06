@@ -66,11 +66,13 @@ class StructuralAutomationTests(unittest.TestCase):
                 return 'a 1111 -'
             if len(seen)==1:
                 return '<u id="a">图[[1]]中的情况[[0]]不同于情况[[2]]。</u>'
-            self.assertEqual(system, workflow.ORDERED_REPAIR_SYSTEM)
+            self.assertEqual(system, workflow.COMPACT_ORDERED_REPAIR_SYSTEM)
             row=payload['units'][0]
-            self.assertEqual(row['text'],pack_unit(source,saved)['text'])
-            self.assertEqual(len(row['atoms']),3)
-            self.assertEqual(set(row['ordered_editable_spans']),{'s0','s1','s2'})
+            slots=workflow.repair_slots(pack_unit(source,saved))
+            self.assertEqual(row['ordered_sequence'],slots['sequence'])
+            self.assertEqual(set(slots['editable']),{'s0','s1','s2'})
+            self.assertNotIn('text',row)
+            self.assertNotIn('atoms',row)
             return json.dumps({'id':'a','segments':[{'id':'s0','text':'情况'},
                 {'id':'s1','text':'见图'},{'id':'s2','text':'不同于情况'}]})
         with tempfile.TemporaryDirectory() as temp:

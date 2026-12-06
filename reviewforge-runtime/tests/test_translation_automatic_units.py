@@ -36,7 +36,9 @@ class AutomaticWholeUnitTests(unittest.TestCase):
         def call(system,payload,role):
             if role=='writer':return '<u id="a">该模型提供生物量和</u>\n<u id="b">比产物形成速率。</u>'
             self.assertEqual(payload['units'][0]['boundary_context']['next'],'b')
-            self.assertEqual(payload['read_only_boundary_context']['b']['en'],'specific product rates.\n\n')
+            self.assertNotIn('b',payload['read_only_boundary_context'])
+            self.assertEqual(next(row['en'] for row in payload['units'] if row['id']=='b'),'specific product rates.\n\n')
+            self.assertIn('Resolve a boundary_context ID against units first',system)
             self.assertIn('not review targets',system)
             return 'a 1111 -\nb 1111 -'
         with tempfile.TemporaryDirectory() as tmp:run_units(units,call,Path(tmp),'ctx')

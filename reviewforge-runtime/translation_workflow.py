@@ -431,7 +431,7 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
   if not keys:return None
   key=keys[0];request=json.loads((directory/'requests'/(key+'.json')).read_text(encoding='utf-8'))
   if (request.get('binding')!=key or request.get('role')!='writer' or request.get('ids')!=[i] or
-      request.get('system') not in (SLOT_SYSTEM,WRITE_SYSTEM,WHOLE_WRITE_SYSTEM,ORDERED_REPAIR_SYSTEM) or
+      request.get('system') not in (SLOT_SYSTEM,WRITE_SYSTEM,WHOLE_WRITE_SYSTEM,ORDERED_REPAIR_SYSTEM,COMPACT_ORDERED_REPAIR_SYSTEM) or
       sha(json.dumps([request.get('system'),request.get('payload'),'writer'],ensure_ascii=False,sort_keys=True))!=key):
    raise ValueError('Unapplied recovery draft binding changed')
   return request

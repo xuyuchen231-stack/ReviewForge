@@ -1,0 +1,15 @@
+{
+  "title": "Dry plant weight across three growing conditions",
+  "question": "Does endpoint dry plant weight differ across the control and two treatment conditions?",
+  "background": "Endpoint dry weight provides a common basis for comparing plant growth across growing conditions. The PlantGrowth dataset records dry weights from a control group and two treatment groups described in Dobson's example on linear models.",
+  "outcome": "Dry plant weight",
+  "unit": "units unreported",
+  "id_column": "rownames",
+  "group_column": "group",
+  "value_column": "weight",
+  "control": "ctrl",
+  "source": "R datasets, PlantGrowth (Results from an Experiment on Plant Growth), attributed to Annette J. Dobson, An Introduction to Statistical Modelling (1983). The analysis used the public Rdatasets CSV export of the R dataset.",
+  "design": "This is a secondary analysis of the published PlantGrowth dataset. The documentation describes three groups, a control and two treatment conditions. We treat the recorded observations as independent experimental units for the ANOVA.",
+  "limitations": "The source documentation does not identify the treatments, measurement units, or allocation procedure. The observed group differences therefore cannot be attributed to a specific intervention.",
+  "assume_independent": true
+}
