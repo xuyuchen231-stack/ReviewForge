@@ -292,6 +292,35 @@ For fermentation hybrid-modeling reviews, distinguish in-distribution trajectory
 
 Write publication-ready scholarly prose. Remove defensive disclaimers, apologies, self-justifying commentary, writing-process notes, and generic caveats from the manuscript. Retain meaningful limitations and uncertainty as concise, specific scientific analysis supported by evidence. Keep evidence warnings, review decisions and tool limitations in separate audit reports, never in the article body. Use the project's configured writer and reviewer models; keep provider/model choices in runtime configuration. Never embed API secrets in a skill.
 
+## Reuse of reviewed quantitative evidence
+
+Use the source-versioned study registry for claims in prose, tables and both
+languages. For a quantitative result, preserve the dataset, evaluation role
+(fit or independent test), metric, value, unit, model and operating condition
+when supported. Use one cohort identity for the same independent cultivations
+across assays, times, figures and text. Link cohorts across publications only
+when the primary sources establish that they are the same experiment.
+
+The runtime projects structured records from already reviewed, source-bound
+facts. It retains source hashes, exact fact IDs and locators. It checks clearly
+attributed English and Chinese text, including table rows, for metric,
+evaluation-role and independent-batch conflicts. New translation requests reuse
+only relevant records. Existing receipts, pending request bindings, rejection
+history and attempt counts are preserved. On a concrete mismatch, inspect the
+specific claim and canonical fact and use the existing repair allowance.
+Unmatched or ambiguous claims remain subject to the established scientific
+review. A local PASS only covers matched records.
+
+Run the same check offline from the runtime directory:
+
+    python evidence_conflicts.py RUN_DIRECTORY review_en.tex --chinese review_zh.tex --report evidence_conflicts.json
+
+The run directory must contain the source-bound study registry. The report
+lists covered records and conflicts. NO_MATCH indicates no attributable
+records were checked. The report is a local artifact and may include private
+research details. The design adapts the verified-extraction and mechanical
+preflight approach from [meta-analysis-skill](https://github.com/O0000-code/meta-analysis-skill).
+
 ## Bilingual translation and repair
 
 After the English source is stable, use the runtime's default checkpointed

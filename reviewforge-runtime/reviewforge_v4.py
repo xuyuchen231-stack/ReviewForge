@@ -517,7 +517,10 @@ def generate_chinese_body(api,tex,papers,workspace,deadline=None,context_workspa
    if not isinstance(roots,list) or any(not isinstance(p,str) for p in roots):raise GateError('Expected translation archive directory list')
    native_roots.extend((context_ws/p).resolve() for p in roots)
   recovery['native_archives']=list(dict.fromkeys([str(p) for p in native_roots]+recovery.get('native_archives',[])))
-  try:return translate_tex(tex,ws,invoke,context,deadline,translation_priors,translation_history,translation_rejections,state_directory=context_ws/'reports/bilingual_workflow',recovery=recovery)
+  from evidence_conflicts import evidence_records
+  from study_registry import load_registry
+  evidence=evidence_records(load_registry(context_ws))
+  try:return translate_tex(tex,ws,invoke,context,deadline,translation_priors,translation_history,translation_rejections,state_directory=context_ws/'reports/bilingual_workflow',recovery=recovery,evidence=evidence)
   except ValueError as exc:raise GateError(str(exc)) from exc
  if (context_ws/'reports/bilingual_workflow/workflow.json').exists():raise GateError('Legacy mode cannot bypass an existing bounded translation ledger; resume bounded mode')
  def ask(text,feedback):

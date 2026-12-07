@@ -85,7 +85,17 @@ def review_manuscript(text,registry,ask,directory,batch_chars=14000):
         keys={k for p in group for k in p['citekeys']}
         return len(REVIEW)+encoded_size(project_payload({'passages':group,'canonical_studies':facts_for_studies(registry,keys)}))
     root=Path(directory);root.mkdir(parents=True,exist_ok=True)
-    result=audit(text,registry);items=passages(text);batches=[];batch=[];size=0
+    from evidence_conflicts import audit_documents, evidence_records
+    result=audit(text,registry)
+    evidence_report=audit_documents({'english':text},evidence_records(registry),root/'evidence_conflicts.json')
+    result['evidence_conflicts']=evidence_report['documents']['english']['conflicts']
+    if result['evidence_conflicts']:
+        result.update(status='NEEDS_REVISION', reviewed_passages=0, unresolved=[
+            {'status':'fail', 'reason':row['kind'], 'source_record_conflict':row}
+            for row in result['evidence_conflicts']])
+        atomic_json(root/'status.json',result)
+        return result
+    items=passages(text);batches=[];batch=[];size=0
     for item in items:
         if batch and (size+len(item['text'])>batch_chars or request_size(batch+[item])>request_limit):batches.append(batch);batch=[];size=0
         if request_size([item])>request_limit:raise InputBudgetExceeded('One scientific passage and its verified facts exceed input budget; full source retained, no model call made')

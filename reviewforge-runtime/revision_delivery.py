@@ -452,7 +452,10 @@ class RevisionDelivery:
             pending = self.pending_transport_recovery()
             if pending is not None:
                 recovery['pending_transport'] = pending
-            chinese = translate_tex(english, self.directory, call, context=context,
+            from evidence_conflicts import evidence_records
+            from study_registry import load_registry
+            evidence = evidence_records(load_registry(self.manifest['parent_run']))
+            chinese = translate_tex(english, self.directory, call, context=context, evidence=evidence,
                                     priors=priors, historical=historical,
                                     state_directory=self.workflow, recovery=recovery)
         except Exception as exc:

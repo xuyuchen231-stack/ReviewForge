@@ -75,7 +75,10 @@ def deliver(run,state,report,chat,translate=True):
     def call(system,payload,role):
         answer=chat(system,{'translation_request':encode_context_payload(payload)},role)
         return {'text':answer,'finish_reason':state.get('last_finish_reason')}
-    chinese=translate_tex(english,directory,call,context=context,state_directory=workflow)
+    from evidence_conflicts import evidence_records
+    from study_registry import load_registry
+    evidence=evidence_records(load_registry(run))
+    chinese=translate_tex(english,directory,call,context=context,state_directory=workflow,evidence=evidence)
     saved=read(workflow/'workflow.json');units=document_units(english,context)
     receipts=load_receipts(units,context,workflow,current_directory=workflow)
     if (saved.get('status')!='PASS' or saved.get('unresolved')

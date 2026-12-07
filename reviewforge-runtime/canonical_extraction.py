@@ -14,6 +14,14 @@ Classify domain as microbial_fermentation, mammalian_culture, nonbiological, gen
 For prediction_information record what was available at issue time and whether subsequent measurements enter; record state/parameter/retraining/manual updates separately.
 Distinguish training wall time, component timings and online latency. Distinguish hard structural constraints, numerical projection and finite penalties.
 Every reported field needs exact supplied evidence IDs. Prefer a few precise spans, but retain all distinct complementary spans needed for a compound field; never copy quotations or infer an absent protocol. Unknown values are null. The status of a domain/study_type classification is reported; put mixed/empirical/etc. in value, never status. Selective excerpts cannot establish not_reported. Do not assert an untreated final test merely because a paper calls a set test. No invented experimental curves or cross-paper RMSE ranking.'''
+LEGACY_EXTRACT = EXTRACT
+EXTRACT += '''
+When the primary text establishes it, include dataset and role (fit or independent_test) on each quantitative outcome.
+In sample_size.cohorts, use rows with dataset, a stable within-study cohort_id, and independent_batches
+(the actual count of independent cultivations). Repeated trajectories/time points reuse their cohort_id.
+Only include a shared_cohort_id across reports when the primary evidence explicitly establishes reuse.
+Optionally include cohort_qualifiers, labels that uniquely identify that dataset within its study.
+Preserve all other sample-size and outcome information. Omit unverified structured attributes.'''
 REVIEW='''Check each source-bound study fact against its quoted primary evidence. Return JSON {"facts":[{"fact_id":ID,"status":"pass|qualified|fail","reason":str}]} covering every supplied fact exactly once. Check value/metric/baseline/units/task/domain, selection versus untouched final testing, measured versus simulated outcomes, prediction-time updates, and timing scope. A valid quote alone does not prove the value. Do not upgrade missing details to absence. This is provisional model review, not expert approval.'''
 RESOLVE='''Reconcile ONE conflicting extracted field using the exact primary quotations, source-access scopes and previous semantic reviews. Return JSON {"resolution":{"selected_fact_id":ID_OR_NULL,"reason":str}}. Select an existing independently passed or qualified observation only when it accurately captures this study-level field and other candidates are extraction errors, obsolete access inferences, or incomplete paraphrases. Explain the specific evidence in at least 30 characters. Different real cohorts/tasks must remain distinct, not be erased by selecting the newest source. If a substantive source contradiction or incomplete facts remain, selected_fact_id=null. This logs a provisional adjudication, never expert approval.'''
 REPAIR='''Repair ONLY the named study-card fields. Return JSON {"fields":{FIELD:{"status":"reported|unknown|not_in_inspected_material|not_applicable","value":JSON,"evidence_ids":[IDs]}}}, with exactly the requested field names. Existing good fields will be retained locally. Use supplied source span IDs only; keep all needed distinct complementary quotations. Domain/study_type classifications belong in value and their status is reported. These are selected excerpts: if insufficient, mark unknown rather than invent evidence or claim not_reported. Correct the supplied validation/reviewer issue; this is not permission to weaken a scientific qualification.'''
@@ -64,8 +72,8 @@ def repair_payload(indexed,card,issues):
 
 def ensure_card(run,packet,ask,index_source):
     run=Path(run);indexed=index_source(packet)
-    old_prompt=EXTRACT.replace('Every reported field needs exact supplied evidence IDs. Prefer a few precise spans, but retain all distinct complementary spans needed for a compound field;', 'Every reported field needs exact supplied evidence IDs, preferably up to three and no more than eight complementary spans;')
-    fingerprints=list(dict.fromkeys(signature({'policy':POLICY,'extract':prompt,'review':REVIEW,'source':indexed,'fields':FIELDS}) for prompt in (EXTRACT,old_prompt)))
+    old_prompt=LEGACY_EXTRACT.replace('Every reported field needs exact supplied evidence IDs. Prefer a few precise spans, but retain all distinct complementary spans needed for a compound field;', 'Every reported field needs exact supplied evidence IDs, preferably up to three and no more than eight complementary spans;')
+    fingerprints=list(dict.fromkeys(signature({'policy':POLICY,'extract':prompt,'review':REVIEW,'source':indexed,'fields':FIELDS}) for prompt in (EXTRACT,LEGACY_EXTRACT,old_prompt)))
     folder=run/'canonical_cards';folder.mkdir(exist_ok=True)
     fingerprint=next((fp for fp in fingerprints if (folder/(fp+'.json')).exists()),None)
     if fingerprint is None:fingerprint=next((fp for fp in fingerprints if (folder/(fp+'.draft.json')).exists()),fingerprints[0])

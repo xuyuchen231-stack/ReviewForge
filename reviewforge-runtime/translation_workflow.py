@@ -322,12 +322,12 @@ def review_envelope(units,state,context,ids):
  if compact!=original and wire_size(COMPACT_BOUNDARY_REVIEW_SYSTEM,compact)<wire_size(system,original):
   system,payload=COMPACT_BOUNDARY_REVIEW_SYSTEM,compact
  return {'system':system,'payload':payload,'ids':list(ids)}
-def run_units(units,call,directory,context,historical=None,deadline=None,recovery=None):
+def run_units(units,call,directory,context,historical=None,deadline=None,recovery=None,evidence=()):
  from autonomous_review import RunLock
  with RunLock(Path(directory)/'workflow.lock'):
-  return _run_units(units,call,directory,context,historical,deadline,recovery)
+  return _run_units(units,call,directory,context,historical,deadline,recovery,evidence)
 
-def _run_units(units,call,directory,context,historical=None,deadline=None,recovery=None):
+def _run_units(units,call,directory,context,historical=None,deadline=None,recovery=None,evidence=()):
  from translation_source_transition import source_binding,source_snapshot,transition_source
  directory=Path(directory);directory.mkdir(parents=True,exist_ok=True);path=directory/'workflow.json';mapping={u['id']:u for u in units}
  if len(mapping)!=len(units):raise ValueError('Duplicate source unit ID')
@@ -467,6 +467,21 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
   state['requests'][key]['status']='RETURNED';save()
   if finish=='length':raise ValueError('Truncated response saved; not approved')
   return text,key
+ from evidence_conflicts import inspect_text, scoped_records
+ def attach_evidence(payload,ids):
+  if not evidence:return payload
+  selected={}
+  for i in ids:
+   u=mapping[i]
+   source=TOKEN.sub(lambda m:u['saved'][int(m.group()[9:15])],u['source'])
+   for row in scoped_records(source,evidence):selected[row['id']]=row
+  return dict(payload,read_only_verified_evidence=list(selected.values())) if selected else payload
+
+ def new_review(ids):
+  request=review_envelope(units,state,context,ids)
+  request['payload']=attach_evidence(request['payload'],ids)
+  return request
+
  packs={i:pack_unit(u['source'],u['saved']) for i,u in mapping.items()}
  def metric_repair(i,candidate):
   from translation_recovery import repair_metric_terms
@@ -479,6 +494,13 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
   if edits:state['units'][i]['history'].append({'source_bound_prose_correction':edits,'source_sha256':source_contract(mapping[i]),'before_sha256':sha(candidate),'after_sha256':sha(corrected),'accepted':False})
   ok,reason=validate_translation(mapping[i]['source'],corrected)
   if not ok:raise ValueError(reason)
+  if evidence:
+   u=mapping[i]
+   restored=TOKEN.sub(lambda m:u['saved'][int(m.group()[9:15])],corrected)
+   issues=inspect_text(restored,evidence)['conflicts']
+   if issues:
+    state['units'][i]['history'].append({'source_record_conflicts':issues,'accepted':False})
+    raise ValueError('Conflicts with the reviewed source record: '+','.join(sorted({row['kind'] for row in issues})))
   return corrected
  def unpack_candidate(i,text):
   edits=[];candidate=unpack_unit(packs[i],metric_repair(i,text) if isinstance(text,str) else text,repairs=edits)
@@ -492,7 +514,7 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
    if i in pending_ids or r['accepted'] or r.get('needs_review') or r.get('fixed_slot_recovery') or (budget_used(r,'writer')>=2 and not pending(i,'drafts')):continue
    if budget_used(r,'reviewer')>=2 and not pending(i,'drafts'):continue
    drafts.append(_write_row(i,packs[i],r.get('reason','')))
-  requests=pending_writes+[{'system':WHOLE_WRITE_SYSTEM,'payload':{'context':context,'units':batch},'ids':[x['id'] for x in batch]} for batch in _batches(drafts)]
+  requests=pending_writes+[{'system':WHOLE_WRITE_SYSTEM,'payload':attach_evidence({'context':context,'units':batch},[x['id'] for x in batch]),'ids':[x['id'] for x in batch]} for batch in _batches(drafts)]
   for request in requests:
    ids=request['ids'];raw,key=send(request['system'],request['payload'],'writer',ids)
    try:parsed=parse_writes(raw,ids,partial=True)
@@ -516,11 +538,11 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
    reviews.append(i)
   fresh=[];batch=[]
   for i in reviews:
-   trial=review_envelope(units,state,context,batch+[i])['payload']
+   trial=new_review(batch+[i])['payload']
    if batch and (len(batch)>=3 or len(json.dumps(trial,ensure_ascii=False))>10000):
-    fresh.append(review_envelope(units,state,context,batch));batch=[]
+    fresh.append(new_review(batch));batch=[]
    batch.append(i)
-  if batch:fresh.append(review_envelope(units,state,context,batch))
+  if batch:fresh.append(new_review(batch))
   for request in pending_reviews+fresh:
    ids=request['ids']
    rejected=[i for i in ids if sha(state['units'][i]['candidate'].strip())==state['units'][i].get('rejected_candidate_sha256')]
@@ -603,7 +625,7 @@ def _run_units(units,call,directory,context,historical=None,deadline=None,recove
    if r.get('needs_review') and (budget_used(r,'reviewer')<2 or pending(i,'recovery_reviews')):
     outstanding=pending_envelopes('reviewer',('recovery_reviews',))
     saved=next((req for req in outstanding if req['ids']==[i]),None)
-    request=saved or review_envelope(units,state,context,[i])
+    request=saved or new_review([i])
     raw,key=send(request['system'],request['payload'],'reviewer',[i],recovery=True)
     try:decision=parse_reviews(raw,[i])[i]
     except ValueError:r['reason']='Recovery review metadata incomplete or conflicting';applied(key);save();continue
@@ -643,15 +665,20 @@ def legacy_approval(unit,candidate,context,request_row,review_row,receipt_sha256
      any(review_row.get(k) is not True for k in fields) or review_row.get('issues')!=[] or not receipt_sha256):raise ValueError('Prior approval does not match current source/translation')
  return {'source_sha256':source_contract(unit),'context_sha256':sha(context),'candidate_sha256':sha(candidate),'candidate':candidate,'checks':'1111','issues':[],'receipt_sha256':receipt_sha256}
 
-def translate_tex(tex,workspace,call,context='',deadline=None,priors=None,historical=None,rejections=None,state_directory=None,recovery=None):
+def translate_tex(tex,workspace,call,context='',deadline=None,priors=None,historical=None,rejections=None,state_directory=None,recovery=None,evidence=()):
  workspace=Path(workspace);units=document_units(tex,context);token=DOCUMENT_AUTHOR_NAMES.set(document_author_names(tex))
  try:
   for unit in units:
    if unit['id'] in (priors or {}):unit['prior']=priors[unit['id']]
    if unit['id'] in (rejections or {}):unit['rejected']=rejections[unit['id']]
-  result=run_units(units,call,state_directory or workspace/'reports/bilingual_workflow',context,historical,deadline,recovery)
+  from evidence_conflicts import require_consistent
+  check_path=workspace/'reports/evidence_conflicts.json'
+  if evidence:require_consistent({'english':tex},evidence,check_path)
+  result=run_units(units,call,state_directory or workspace/'reports/bilingual_workflow',context,historical,deadline,recovery,evidence)
   directory=workspace/'reports/translation_units';directory.mkdir(parents=True,exist_ok=True)
   for unit in units:atomic_json(translation_cache_path(directory,unit['key']),{'source_sha256':unit['key'],'text':result[unit['id']]})
   def forbidden(*args):raise ValueError('Unexpected fragment fallback: no extra hidden requests permitted')
-  return translate_document(tex,workspace,forbidden,context,deadline)
+  chinese=translate_document(tex,workspace,forbidden,context,deadline)
+  if evidence:require_consistent({'english':tex,'chinese':chinese},evidence,check_path)
+  return chinese
  finally:DOCUMENT_AUTHOR_NAMES.reset(token)
