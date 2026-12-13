@@ -12,6 +12,7 @@ Select one manuscript workflow from the user's requested output and evidence. Re
 | Literature synthesis, review draft, or substantive review revision | [Literature review](REVIEW.md) |
 | Original research paper reporting the user's experiments, observations, or simulations | [Original research](references/original-research.md) |
 | Submission readiness, venue positioning, or analysis-code reproducibility | [Pre-submission audit](references/pre-submission-audit.md) |
+| Optional scored journal comparison for an English review PDF | [Anonymous comparison and six ratings](references/pre-submission-audit.md#optional-scored-comparison) |
 | Translation, layout, figures, or export of existing content | Read the relevant delivery section in the manuscript's module. For an existing ReviewForge review run, use the [bilingual translation and repair](REVIEW.md#bilingual-translation-and-repair) route. For a local PDF or data-row check, use [Offline regression](references/offline-regression.md). |
 
 A translation or export request keeps its existing scope. Reuse accepted text and valid checkpoints and verify only the affected outputs. For a topic alone, establish the research question and what material exists. If the user requests a complete article and its type cannot be determined, ask one focused question or advance the shared outline while the distinction is resolved. A topic, hypothesis, or planned experiment provides no observed results.

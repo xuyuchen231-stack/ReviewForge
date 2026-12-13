@@ -12,6 +12,12 @@ ReviewForge runs its scientific workflow on the installed computer. The public w
 
 The work-unit count is phase-specific. The token display is based on the existing local usage journal and can contain unknown charges. A stopped background process or a compiled preview alone doesn't unlock final delivery. Uninstalling the program leaves user jobs and settings in **%LOCALAPPDATA%\ReviewForge**.
 
+## Optional pre-submission assessment
+
+Select a searchable English review PDF in **稿件** and choose **投稿前评估**. Enter the journal and optionally three to eight PubMed IDs. Leaving the IDs blank selects up to five same-journal reviews by local text similarity from recent PubMed records. Review the comparators for relevance. The local reader first rates randomized abstracts, then records six page-supported ratings. Each stage is saved when submitted. Open **打开评估报告** to see the local report and sources. These editorial priorities are separate from writing, acceptance, resumption and export.
+
+The optional checkbox sends masked abstracts and selected manuscript text to the configured free TokenHarbor models. It starts unchecked. Article content may reveal its origin. Public literature lookup sends journal or article identifiers to PubMed. Local scores and receipts are stored under **%LOCALAPPDATA%\ReviewForge\assessments**. See [scoring and privacy details](../reviewforge/references/pre-submission-audit.md#optional-scored-comparison).
+
 ## Build
 
 Run **.\desktop\Build-Installer.ps1 -InnoCompiler 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'** from the repository on Windows. The build uses the Windows .NET Framework compiler, stages public tracked runtime files, runs the desktop construction check, compiles the installer, and records its SHA-256. Output defaults to **desktop-dist**. The installer is unsigned unless the publisher applies a separate Windows signing certificate.

@@ -59,6 +59,10 @@ namespace ReviewForgeDesktop
         private readonly Button save = Button("导出 PDF 与 Overleaf", false);
         private readonly Button folder = Button("打开任务目录", false);
         private readonly Button check = Button("检查运行环境", false);
+        private readonly Button assess = Button("投稿前评估", false);
+        private readonly Button showReport = Button("打开评估报告", false);
+        private readonly Label assessmentNotice = Body("独立评估英文综述 PDF，不改变写作任务。");
+        private string reportFile = "";
         private string activeJob = "";
         private bool busy;
         private bool active;
@@ -82,6 +86,11 @@ namespace ReviewForgeDesktop
             save.Click += async delegate { await Export(); };
             folder.Click += delegate { if (Directory.Exists(activeJob)) Process.Start("explorer.exe", Quote(activeJob)); };
             check.Click += async delegate { await CheckEnvironment(); };
+            assess.Click += async delegate { await ChooseAssessment(); };
+            showReport.Click += delegate {
+                if (File.Exists(reportFile)) Process.Start(new ProcessStartInfo(reportFile) { UseShellExecute = true });
+                else assessmentNotice.Text = "未找到报告，请重新打开评估。";
+            };
             // A completed job has already passed a full local replay. Opening
             // it again or exporting still revalidates the bound artifacts.
             timer.Tick += async delegate { if (!complete) await RefreshStatus(); };
@@ -170,6 +179,8 @@ namespace ReviewForgeDesktop
                 Process.Start(new ProcessStartInfo((string)e.Link.LinkData) { UseShellExecute = true });
             };
             AddRow(input, help);
+            AddRow(input, Actions(assess, showReport));
+            AddRow(input, assessmentNotice);
 
             AddRow(monitor, Heading("任务状态", 14F));
             status.Font = new Font("Microsoft YaHei UI", 11F, FontStyle.Bold);
@@ -190,7 +201,7 @@ namespace ReviewForgeDesktop
             monitor.SizeChanged += delegate {
                 foreach (Label label in new[] { phase, usage, checkpoint, notice }) label.MaximumSize = new Size(Math.Max(200, monitor.Width - 55), 0);
             };
-            input.SizeChanged += delegate { environment.MaximumSize = new Size(Math.Max(200, input.Width - 55), 0); };
+            input.SizeChanged += delegate { environment.MaximumSize = assessmentNotice.MaximumSize = new Size(Math.Max(200, input.Width - 55), 0); };
             Label privacy = Body("文件与配置保存在本机。执行时，配置的免费 API 会收到处理所需的内容，公开文献服务会收到检索词。");
             root.Controls.Add(privacy, 0, 2);
         }
@@ -320,7 +331,7 @@ namespace ReviewForgeDesktop
                 }
                 // Large incremental histories can exceed a minute per replay.
                 // Export verifies twice and must never be killed mid-publication.
-                if (action == "export") await both;
+                if (action == "export" || action == "assess") await both;
                 else if (await Task.WhenAny(both, Task.Delay(TimeSpan.FromSeconds(verifies ? 600 : 65))) != both)
                 {
                     try { if (!process.HasExited) process.Kill(); } catch (InvalidOperationException) { }
@@ -333,6 +344,156 @@ namespace ReviewForgeDesktop
                 if (result.ContainsKey("error")) throw new InvalidOperationException(Value(result, "error"));
                 return result;
             }
+        }
+
+        private async Task ChooseAssessment()
+        {
+            if (!File.Exists(manuscript.Text.Trim()) || !String.Equals(Path.GetExtension(manuscript.Text.Trim()), ".pdf", StringComparison.OrdinalIgnoreCase)) {
+                assessmentNotice.Text = "请先在稿件栏选择可复制文字的英文综述 PDF。";
+                return;
+            }
+            using (Form box = new Form { Text = "投稿前评估 · 独立报告", Font = Font, ClientSize = new Size(555, 385),
+                    StartPosition = FormStartPosition.CenterParent, MinimizeBox = false, MaximizeBox = false }) {
+                var layout = Card();
+                box.Controls.Add(layout);
+                var venue = new TextBox { Dock = DockStyle.Top, Text = "Biotechnology and Bioengineering" };
+                var papers = new TextBox { Dock = DockStyle.Top };
+                var remote = new CheckBox { AutoSize = true, Text = "允许发送匿名摘要和正文节选到 TokenHarbor 免费模型自动评分" };
+                AddRow(layout, Heading("同刊综述对照", 14F));
+                AddRow(layout, Body("期刊全称或 PubMed 缩写"));
+                AddRow(layout, venue);
+                AddRow(layout, Body("指定 3–8 个 PMID（逗号分隔），留空则自动筛选至多 5 篇"));
+                AddRow(layout, papers);
+                AddRow(layout, Body("默认由本地读者评分。PubMed 仅收到期刊名或公开编号。\r\n先匿名评摘要，再按页核对六项依据。已有评分直接复用。"));
+                AddRow(layout, remote);
+                AddRow(layout, Body("勾选后仅发送未完成部分。稿内的研究细节仍可能暴露身份。"));
+                var go = Button("开始评估", true);
+                var cancel = Button("取消", false);
+                go.DialogResult = DialogResult.OK;
+                cancel.DialogResult = DialogResult.Cancel;
+                AddRow(layout, Actions(go, cancel));
+                box.CancelButton = cancel;
+                if (box.ShowDialog(this) == DialogResult.OK) await Assess(venue.Text, papers.Text, remote.Checked);
+            }
+        }
+
+        private static string AssessmentFile(IDictionary<string, object> result, string name, string subdir, string filename)
+        {
+            string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ReviewForge", "assessments", subdir) + Path.DirectorySeparatorChar;
+            string file = Path.GetFullPath(Value(result, name));
+            if (!file.StartsWith(root, StringComparison.OrdinalIgnoreCase) || Path.GetFileName(file) != filename || !File.Exists(file))
+                throw new InvalidOperationException("评估文件路径未通过核对。");
+            return file;
+        }
+
+        private Dictionary<string, object> ReadRatings(string file, bool blind)
+        {
+            var sheet = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(file, Encoding.UTF8));
+            var packet = (Dictionary<string, object>)sheet["packet"];
+            var source = (Dictionary<string, object>)packet[blind ? "abstracts" : "pages"];
+            var labels = (Dictionary<string, object>)sheet["labels"];
+            var items = (Dictionary<string, object>)sheet["items"];
+            using (var reader = new Form { Text = blind ? "匿名摘要 · 贡献定位" : "正文证据 · 六项评估",
+                    Font = Font, ClientSize = new Size(830, 750), StartPosition = FormStartPosition.CenterParent }) {
+                var layout = Card();
+                reader.Controls.Add(layout);
+                var title = Heading("", 14F);
+                AddRow(layout, title);
+                AddRow(layout, Body(blind ? "5 分只描述主题，7 分交代缺口，9 分用具体比较说明独特贡献。只评摘要。" :
+                    "5 分有实质缺口，7 分有用但有不足，9 分依据充分。高风险涉及核心贡献，中风险需澄清，低风险属优化。"));
+                var sample = new TextBox { Multiline = true, Height = 240, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Top };
+                if (!blind) {
+                    var notes = (System.Collections.IEnumerable)packet["abstract_notes"];
+                    sample.Text = String.Join("\r\n", notes.Cast<Dictionary<string, object>>().Select(
+                        x => (Flag(x, "own") ? "本稿　" : "同刊　") + Value(x,"focus"))) + "\r\n\r\n" +
+                        String.Join("\r\n\r\n",source.Select(x => "Page " + x.Key + "\r\n" + x.Value));
+                }
+                AddRow(layout, sample);
+                var score = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 90 };
+                for (int i=0; i<=20; ++i) score.Items.Add((i/2.0).ToString("0.0"));
+                var risk = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 90 };
+                risk.Items.AddRange(new object[] {"高", "中", "低"});
+                var page = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 90 };
+                page.Items.AddRange(source.Keys.ToArray());
+                var anchor = new TextBox { Dock = DockStyle.Top };
+                AddRow(layout, blind ? Actions(Body("评分 / 10　"), score) :
+                    Actions(Body("评分 / 10　"), score, Body("风险　"), risk, Body("页码　"), page));
+                if (!blind) {
+                    AddRow(layout, Body("从上方所选页复制一小段连续英文原文"));
+                    AddRow(layout, anchor);
+                }
+                var finding = new TextBox { Dock = DockStyle.Top, Multiline = true, Height = 65 };
+                var change = new TextBox { Dock = DockStyle.Top, Multiline = true, Height = 55 };
+                AddRow(layout, Body(blind ? "说明摘要的独特之处或不足" : "具体优势与风险"));
+                AddRow(layout, finding);
+                if (!blind) { AddRow(layout, Body("建议改哪里，为什么")); AddRow(layout, change); }
+                var next = Button("下一项", true);
+                var warning = Body("");
+                AddRow(layout, Actions(next, warning));
+                next.Click += delegate {
+                    if (score.SelectedIndex < 0 || finding.Text.Trim().Length == 0 ||
+                        (!blind && (risk.SelectedIndex < 0 || page.SelectedIndex < 0 || change.Text.Trim().Length == 0 ||
+                        System.Text.RegularExpressions.Regex.Replace(anchor.Text, @"[\W_]", "").Length < 8 ||
+                        !Value(source, page.Text).Contains(anchor.Text.Trim())))) {
+                        warning.Text = blind ? "请填写评分和依据。" : "请填全各项，并核对所选页的原文。";
+                        return;
+                    }
+                    reader.DialogResult = DialogResult.OK;
+                };
+                int index=0;
+                foreach (var pair in items) {
+                    ++index;
+                    title.Text = (blind ? pair.Key : Value(labels,pair.Key)) + "    " + index + " / " + items.Count;
+                    if (blind) sample.Text = Value(source, pair.Key);
+                    score.SelectedIndex = page.SelectedIndex = risk.SelectedIndex = -1;
+                    finding.Clear(); anchor.Clear(); change.Clear(); warning.Text = "";
+                    next.Text = index == items.Count ? "提交本阶段评分" : "下一项";
+                    if (reader.ShowDialog(this) != DialogResult.OK) return null;
+                    var row = (Dictionary<string, object>)pair.Value;
+                    row["score"] = score.SelectedIndex / 2.0;
+                    row[blind ? "reason" : "finding"] = finding.Text;
+                    if (!blind) {
+                        row["risk"] = new[] {"high","medium","low"}[risk.SelectedIndex];
+                        row["page"] = Int32.Parse(page.Text);
+                        row["anchor"] = anchor.Text.Trim();
+                        row["action"] = change.Text;
+                    }
+                }
+                return new Dictionary<string, object> { {"binding",sheet["binding"]}, {"reviewer","local reader"}, {"items",items} };
+            }
+        }
+
+        private async Task Assess(string venue, string pmids, bool remote)
+        {
+            if (busy) return;
+            busy = true;
+            reportFile = "";
+            UpdateButtons();
+            assessmentNotice.Text = "正在核对同刊对照和已有评分…";
+            try {
+                var request = new Dictionary<string, object> { {"action","assess"}, {"manuscript",manuscript.Text.Trim()},
+                    {"venue",venue}, {"pmids",pmids}, {"send_to_tokenharbor_free",remote}, {"env_file",config.Text.Trim()} };
+                for (int pass=0; pass<3; ++pass) {
+                    var result = await Request(request);
+                    if (IsDisposed) return;
+                    if (!remote && Value(result,"status") == "NEEDS_RATINGS") {
+                        var ratings = ReadRatings(AssessmentFile(result,"worksheet","stages","worksheet.json"),Flag(result,"blind"));
+                        if (ratings == null) { assessmentNotice.Text = "评分已取消。已提交的完整阶段保留。"; return; }
+                        request["ratings"] = ratings;
+                        continue;
+                    }
+                    if (Value(result,"status") != "ASSESSED") break;
+                    reportFile = AssessmentFile(result,"html","reports","assessment.html");
+                    var tokens = (Dictionary<string, object>)result["usage"];
+                    assessmentNotice.Text = "评分 " + Value(result,"score") + "/100　同刊 " + Value(result,"peers") +
+                        " 篇　复用 " + Value(result,"reused") + "/2\r\n本次 API 输入 " + Count(tokens,"prompt_tokens") +
+                        "　输出 " + Count(tokens,"completion_tokens") + "　待确认 " + Count(tokens,"unknown_charge_attempts");
+                    return;
+                }
+                throw new InvalidOperationException("未完成评分，请核对稿件与期刊。");
+            } catch (Exception ex) { if (!IsDisposed) assessmentNotice.Text = "评估未完成。"+ex.Message; }
+            finally { busy = false; if (!IsDisposed) UpdateButtons(); }
         }
 
         private async Task CheckEnvironment()
@@ -497,7 +658,8 @@ namespace ReviewForgeDesktop
 
         private void UpdateButtons()
         {
-            run.Enabled = check.Enabled = open.Enabled = !busy;
+            run.Enabled = check.Enabled = open.Enabled = assess.Enabled = !busy;
+            showReport.Enabled = !busy && File.Exists(reportFile);
             resume.Enabled = !busy && !active && !complete && activeJob.Length != 0;
             save.Enabled = !busy && complete;
             folder.Enabled = !busy && Directory.Exists(activeJob);
@@ -505,7 +667,7 @@ namespace ReviewForgeDesktop
 
         internal bool SelfTest()
         {
-            bool initial = Controls.Count == 1 && !save.Enabled && !resume.Enabled &&
+            bool initial = Controls.Count == 1 && !save.Enabled && !resume.Enabled && assess.Enabled && !showReport.Enabled &&
                 Quote(@"C:\资料 路径\") == "\"C:\\资料 路径\\\\\"" &&
                 Quote("a\"b") == "\"a\\\"b\"";
             ShowSnapshot(new Dictionary<string, object> {

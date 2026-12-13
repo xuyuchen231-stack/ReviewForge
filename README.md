@@ -14,6 +14,8 @@
 
 **Scientific literature reviews and original research manuscripts with traceable evidence, reproducible analysis checks, submission-readiness review, and bilingual LaTeX/PDF delivery.**
 
+The [optional submission assessment](reviewforge/references/pre-submission-audit.md#optional-scored-comparison) pairs an anonymous comparison of same-journal abstracts with six page-supported ratings of an English review PDF. Run it separately from writing in the Skill or Windows app. Local readers can score without sending manuscript material to a model. Automated free-model scoring requires a separate opt-in.
+
 The [pre-submission audit](reviewforge/references/pre-submission-audit.md) covers input quality, analytical design, result verification, code changes, and clean reproduction. For venue positioning, it compares the draft with relevant published papers and the target venue’s author guidance. The [original research entry point](reviewforge/references/original-research.md) supports a local PowerShell workflow for independent-group studies with one numerical endpoint per unit.
 
 [中文使用指南](reviewforge-runtime/README_V4_ZH.md) · [Windows Runtime](reviewforge-runtime/) · [ChatGPT Skill](reviewforge/) · [Limitations](reviewforge-runtime/LIMITATIONS.md) · [Light-skills integration](reviewforge-runtime/LIGHT_INTEGRATION.md)

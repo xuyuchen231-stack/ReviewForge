@@ -5,7 +5,7 @@
   #error ReleaseDir is required
 #endif
 #ifndef ProductVersion
-  #define ProductVersion "0.1.0"
+  #define ProductVersion "0.2.0"
 #endif
 
 [Setup]

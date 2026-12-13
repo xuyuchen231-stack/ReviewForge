@@ -8,6 +8,8 @@
 
 > 一个面向科研综述和原创论文的工作台，支持文献证据整合、逐节返修、分析复现核查、投稿前自审和中英文 LaTeX/PDF 导出。
 
+[可选的投稿前评估](reviewforge/references/pre-submission-audit.md#optional-scored-comparison)可单独打开英文综述 PDF。先将本稿摘要与同刊综述匿名对照，再按正文页码评估创新、证据、技术深度、结构、图表和期刊匹配度。桌面版默认在本地填写评分，勾选授权后才向 TokenHarbor 免费模型发送摘要与正文节选。报告给出修改优先级，不推算录用概率，也不改变写作任务的审核记录。
+
 [投稿前核查](reviewforge/references/pre-submission-audit.md)提供五项分析检查，并可按期刊指南和同刊已发表论文评估投稿匹配度。[原创研究入口](reviewforge/references/original-research.md)提供 PowerShell 一键分析与导出，适用于每个独立实验单位只有一个数值终点的组间比较。
 
 ## 项目简介

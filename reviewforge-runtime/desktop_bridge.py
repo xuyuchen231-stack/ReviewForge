@@ -229,6 +229,11 @@ def export(job, target):
 
 def main(data):
     action = data['action']
+    if action == 'assess':
+        from submission_assessment import assess
+        remote = data.get('send_to_tokenharbor_free') is True
+        return assess(data['manuscript'], data['venue'], data.get('pmids', ''),
+                      data['env_file'] if remote else None, ratings=None if remote else data.get('ratings'))
     if action == 'environment':
         return environment()
     if action == 'new':
@@ -246,14 +251,32 @@ def main(data):
 
 
 if __name__ == '__main__':
+    request = {}
     try:
-        print(json.dumps(main(json.load(sys.stdin)), ensure_ascii=False))
+        request = json.load(sys.stdin)
+        print(json.dumps(main(request), ensure_ascii=False))
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
         # Some runtime exception messages may contain local paths or provider details.
         # Send only known UI errors or the exception type to the desktop.
         msg = str(exc)
         known = ('Python 3.10+', 'Enter a review', 'Select ', 'The runtime has not verified',
                  'Unable to launch', 'Delivery changed', 'A copied artifact')
-        print(json.dumps({'error': msg if msg.startswith(known) else type(exc).__name__},
-                         ensure_ascii=False))
+        message = msg if msg.startswith(known) else type(exc).__name__
+        if isinstance(request, dict) and request.get('action') == 'assess':
+            errors = {
+                'Provide three to eight distinct PubMed IDs': '请提供 3–8 个不同的 PubMed 编号，或留空自动筛选。',
+                'Missing free configuration': '自动评分需要本机免费 API 配置。',
+                'Invalid public journal name': '请填写目标期刊全名或 PubMed 缩写。',
+                'Unconfirmed assessment dispatch': '请求状态不确定、正在冷却或已达上限，已停止发送。可选本地评分。',
+                'Unverified page anchor': '评分没有对应到原文，未生成报告。',
+                'Insufficient distinct reviews in this journal': '同刊综述数量不足或存在重复项，请核对期刊和 PMID。',
+                'Incomplete review set': '部分编号不是符合条件的叙述综述，请核对 PMID。',
+                'No PubMed results': '未找到同刊综述，请核对 PubMed 期刊名。',
+            }
+            message = errors.get(msg, type(exc).__name__)
+            if msg in ('Missing abstract','Abstract length','Abstract boundary not found','Body missing'):
+                message = '需要含 Abstract 和 Introduction 标题的可选文字英文综述 PDF。'
+            if type(exc).__name__ == 'ProviderCooldown':
+                message = '免费服务处于冷却期，未取得评分。可在本机继续。'
+        print(json.dumps({'error': message}, ensure_ascii=False))
         raise SystemExit(1)
