@@ -68,3 +68,41 @@ class DesktopBridgeTests(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in destination.iterdir()), sorted(files))
         for name, source in files.items():
             self.assertEqual((destination / name).read_bytes(), Path(source).read_bytes())
+
+    def incremental_job(self, latest, science='model_review_passed'):
+        job = self.root / 'job'
+        scope = self.root / 'scope'
+        scope.mkdir()
+        recent = job / 'standalone_runs' / 'previous'
+        recent.mkdir(parents=True)
+        (recent / 'status.json').write_text(json.dumps({'status': latest}))
+        (job / 'job.json').write_text(json.dumps({
+            'scope_directory': str(scope), 'scope_binding': 'sample',
+            'scope_manifest_sha256': 'test', 'inputs': {}, 'env_file': str(self.config),
+        }))
+        (scope / 'autonomous_state.json').write_text(json.dumps({
+            'status': science, 'phase': 'visual_review',
+            'revision_targets': {'p1': {'accepted': True}, 'p2': {'accepted': True},
+                                 'delta_consistency': {'accepted': science == 'model_review_passed'}},
+        }))
+        return job
+
+    def test_resume_reports_verified_phase_even_after_older_failure(self):
+        job = self.incremental_job('NEEDS_ATTENTION')
+        record = job / 'verified.json'
+        record.write_text(json.dumps({'translation': {'units': 5, 'accepted': 5}}))
+        verified = {'status': 'COMPLETED', 'record': str(record),
+                    'outputs': {name: str(job / name) for name in desktop.OUTPUTS}}
+        with patch.object(desktop.standalone_launcher, 'plan', return_value=verified):
+            result = desktop.resume(job)
+        self.assertEqual((result['status'], result['phase']), ('COMPLETED', 'COMPLETED'))
+        self.assertEqual((result['accepted'], result['total']), (3, 3))
+        self.assertEqual((result['translated'], result['translation_total']), (5, 5))
+
+    def test_incremental_progress_counts_pending_integration_and_rejects_stale_success(self):
+        job = self.incremental_job('COMPLETED', 'needs_attention')
+        result = desktop.snapshot(job)
+        self.assertNotEqual(result['status'], 'COMPLETED')
+        self.assertNotEqual(result['phase'], 'COMPLETED')
+        self.assertFalse(result['outputs'])
+        self.assertEqual((result['accepted'], result['total']), (2, 3))

@@ -44,6 +44,12 @@ def locked(path):
         return True
 
 
+def unverified_status(value):
+    # Historical status files are progress hints. Only a live artifact
+    # verification may supply a terminal success to the desktop.
+    return 'UNVERIFIED' if value in ('COMPLETED', 'FINAL_ARTIFACTS_VERIFIED') else value
+
+
 def fresh_snapshot(job):
     job = job.resolve()
     launch = Path(read(job / 'fresh_entry.json')['launch_directory']).resolve()
@@ -55,9 +61,9 @@ def fresh_snapshot(job):
     native = read(workspace / 'fresh_execution.json')
     state = read(Path(native['native_run']) / 'autonomous_state.json') if native else {}
     tasks = state.get('tasks', {})
-    phase = state.get('phase') or report.get('status') or 'PREPARED'
+    phase = unverified_status(state.get('phase') or report.get('status') or 'PREPARED')
     result = {
-        'status': report.get('status', 'PREPARED'),
+        'status': unverified_status(report.get('status', 'PREPARED')),
         'phase': phase,
         'accepted': sum(row.get('status') == 'completed' for row in tasks.values()),
         'total': len(tasks),
@@ -69,7 +75,7 @@ def fresh_snapshot(job):
     if report.get('final_delivery_complete') and not result['running']:
         confirmed = fresh_status(workspace)
         if confirmed['final_delivery_complete']:
-            result.update(status='COMPLETED', outputs={
+            result.update(status='COMPLETED', phase='COMPLETED', outputs={
                 name: row['path'] for name, row in confirmed['delivery']['files'].items()
             })
     elif not result['running'] and background.get('status') in ('EXITED_WITH_ERROR', 'SUPERVISOR_ERROR'):
@@ -82,7 +88,8 @@ def incremental_snapshot(job):
     scope = Path(manifest['scope_directory'])
     scope_metadata = read(scope / 'manifest.json')
     state = read(scope / 'autonomous_state.json')
-    tasks = state.get('tasks', {})
+    targets = state.get('revision_targets', {})
+    tasks = targets or state.get('tasks', {})
     running = locked(job_worker_lock(original, manifest))
     recent = read(original / 'status.json')
     continuation = job / 'standalone_runs'
@@ -92,11 +99,13 @@ def incremental_snapshot(job):
         if latest is not None:
             recent = read(latest)
     # The authoritative lock belongs to the original task, including other launchers.
-    phase = recent.get('status') or state.get('phase') or 'PREPARED'
+    phase = unverified_status(recent.get('status') or state.get('phase') or 'PREPARED')
     result = {
-        'status': recent.get('status') or state.get('status') or 'PREPARED',
+        'status': unverified_status(recent.get('status') or state.get('status') or 'PREPARED'),
         'phase': phase,
-        'accepted': sum(row.get('status') == 'completed' for row in tasks.values()),
+        'accepted': sum(row.get('accepted') is True if targets else row.get('status') == 'completed'
+                        for row in tasks.values()),
+        'revision': bool(targets),
         'total': len(tasks),
         'running': running,
         'usage': usage_summary(Path(scope_metadata['transport_root']) / 'requests.jsonl')
@@ -108,7 +117,12 @@ def incremental_snapshot(job):
                         (job / 'reviewforge_entry.json').is_file()):
         verified = standalone_launcher.plan(job)
         if verified['status'] == 'COMPLETED':
-            result.update(status='COMPLETED', outputs=verified['outputs'])
+            result.update(status='COMPLETED', phase='COMPLETED', outputs=verified['outputs'])
+            translation = read(Path(verified['record'])).get('translation', {})
+            if translation.get('units'):
+                result.update(translated=translation.get('accepted'), translation_total=translation['units'])
+        elif verified['status'] == 'RUNNING':
+            result.update(running=True)
     return result
 
 

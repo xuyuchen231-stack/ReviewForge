@@ -82,8 +82,10 @@ namespace ReviewForgeDesktop
             save.Click += async delegate { await Export(); };
             folder.Click += delegate { if (Directory.Exists(activeJob)) Process.Start("explorer.exe", Quote(activeJob)); };
             check.Click += async delegate { await CheckEnvironment(); };
-            timer.Tick += async delegate { await RefreshStatus(false); };
-            Shown += async delegate { timer.Start(); await RefreshStatus(true); };
+            // A completed job has already passed a full local replay. Opening
+            // it again or exporting still revalidates the bound artifacts.
+            timer.Tick += async delegate { if (!complete) await RefreshStatus(); };
+            Shown += async delegate { timer.Start(); await RefreshStatus(); };
             FormClosed += delegate { timer.Dispose(); };
         }
 
@@ -309,7 +311,17 @@ namespace ReviewForgeDesktop
                 await process.StandardInput.WriteAsync(escaped.ToString());
                 process.StandardInput.Close();
                 Task both = Task.WhenAll(stdout, stderr);
-                if (await Task.WhenAny(both, Task.Delay(TimeSpan.FromSeconds(65))) != both)
+                string action = Value(data, "action");
+                bool verifies = action == "status" || action == "resume" || action == "export";
+                if (verifies && await Task.WhenAny(both, Task.Delay(2500)) != both && !IsDisposed)
+                {
+                    status.Text = action == "export" ? "正在核验并导出文件" : "正在核验本地检查点";
+                    phase.Text = "完整核验可能需要几分钟，请稍候。";
+                }
+                // Large incremental histories can exceed a minute per replay.
+                // Export verifies twice and must never be killed mid-publication.
+                if (action == "export") await both;
+                else if (await Task.WhenAny(both, Task.Delay(TimeSpan.FromSeconds(verifies ? 600 : 65))) != both)
                 {
                     try { if (!process.HasExited) process.Kill(); } catch (InvalidOperationException) { }
                     throw new InvalidOperationException("本地状态命令等待超时。请重新打开任务检查，避免重复启动。");
@@ -349,6 +361,9 @@ namespace ReviewForgeDesktop
                     { "literature", literature.Text.Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries).Select(p => p.Trim()).ToArray() }
                 });
                 activeJob = Value(result, "job");
+                complete = active = false;
+                notice.Text = "";
+                timer.Start();
                 SaveSettings();
                 await LoadStatus();
             });
@@ -369,8 +384,10 @@ namespace ReviewForgeDesktop
                 }
                 activeJob = dialog.SelectedPath;
                 active = complete = false;
+                notice.Text = "";
+                timer.Start();
                 SaveSettings();
-                await RefreshStatus(true);
+                await RefreshStatus();
             }
         }
 
@@ -385,21 +402,35 @@ namespace ReviewForgeDesktop
             await Exclusive(async delegate {
                 var data = new Dictionary<string, object> { { "action", action }, { "job", activeJob } };
                 if (target != null) data.Add("target", target);
-                await Request(data);
-                if (action == "export") notice.Text = "已导出两份 PDF 和完整 Overleaf ZIP。\r\n" + target;
+                string previousPhase = phase.Text;
+                notice.Text = "";
+                var result = await Request(data);
+                if (action == "export")
+                {
+                    if (Value(result, "status") != "EXPORTED") throw new InvalidOperationException("导出未确认。");
+                    status.Text = "已核验交付文件";
+                    phase.Text = previousPhase;
+                    notice.Text = "已导出两份 PDF 和完整 Overleaf ZIP。\r\n" + target;
+                }
+                else if (Value(result, "status") == "COMPLETED" && result.ContainsKey("usage")) ShowSnapshot(result);
                 else await LoadStatus();
             });
         }
 
-        private async Task RefreshStatus(bool reportError)
+        private async Task RefreshStatus()
         {
             if (activeJob.Length == 0 || busy) return;
-            await Exclusive(LoadStatus, reportError);
+            await Exclusive(LoadStatus);
         }
 
         private async Task LoadStatus()
         {
             var result = await Request(new Dictionary<string, object> { { "action", "status" }, { "job", activeJob } });
+            ShowSnapshot(result);
+        }
+
+        private void ShowSnapshot(Dictionary<string, object> result)
+        {
             active = Flag(result, "running");
             complete = Value(result, "status") == "COMPLETED";
             status.Text = complete ? "已核验交付文件" : active ? "正在运行" : "未运行 · 检查点保留";
@@ -407,9 +438,13 @@ namespace ReviewForgeDesktop
             int.TryParse(Value(result, "total"), out total);
             int.TryParse(Value(result, "accepted"), out accepted);
             progress.Value = total > 0 ? Math.Min(100, Math.Max(0, (int)(100.0 * accepted / total))) : 0;
-            phase.Text = "阶段：" + PhaseName(Value(result, "phase")) + "\r\n" +
-                         "状态：" + PhaseName(Value(result, "status")) +
-                         (total > 0 ? string.Format("\r\n已完成工作单元 {0} / {1}", accepted, total) : "");
+            string stage = PhaseName(Value(result, "phase"));
+            string outcome = PhaseName(Value(result, "status"));
+            string units = Flag(result, "revision") ? "修订审核" : "工作单元";
+            phase.Text = "阶段：" + stage + (stage == outcome ? "" : "\r\n状态：" + outcome) +
+                         (total > 0 ? string.Format("\r\n已完成{0} {1} / {2}", units, accepted, total) : "");
+            if (result.ContainsKey("translation_total"))
+                phase.Text += "\r\n已通过翻译单元 " + Count(result, "translated") + " / " + Count(result, "translation_total");
             object raw;
             var tally = result.TryGetValue("usage", out raw) ? raw as IDictionary<string, object> : null;
             tally = tally ?? new Dictionary<string, object>();
@@ -432,11 +467,15 @@ namespace ReviewForgeDesktop
                 case "BLOCKED_PRESERVED": return "存在阻碍，已保留检查点";
                 case "EXPORTED_PENDING_VISUAL_REVIEW": return "已编译，待版面核验";
                 case "COMPLETED": return "完成";
+                case "UNVERIFIED": return "交付文件尚未核验";
+                case "NEEDS_ATTENTION": return "需要处理";
+                case "REVIEWING_CHANGED_PASSAGES": return "审阅修改段落";
+                case "TRANSLATING_GENUINE_CHANGES": return "翻译修改内容";
                 default: return string.IsNullOrEmpty(raw) ? "等待记录" : raw;
             }
         }
 
-        private async Task Exclusive(Func<Task> operation, bool reportError = true)
+        private async Task Exclusive(Func<Task> operation)
         {
             if (busy) return;
             busy = true;
@@ -446,7 +485,12 @@ namespace ReviewForgeDesktop
             {
                 if (ex is OutOfMemoryException) throw;
                 complete = false;
-                if (reportError) notice.Text = ex.Message;
+                if (activeJob.Length > 0)
+                {
+                    status.Text = "当前状态未确认";
+                    phase.Text = "请重新打开任务核对。";
+                }
+                notice.Text = ex.Message;
             }
             finally { busy = false; if (!IsDisposed) UpdateButtons(); }
         }
@@ -461,9 +505,18 @@ namespace ReviewForgeDesktop
 
         internal bool SelfTest()
         {
-            return Controls.Count == 1 && !save.Enabled && !resume.Enabled &&
+            bool initial = Controls.Count == 1 && !save.Enabled && !resume.Enabled &&
                 Quote(@"C:\资料 路径\") == "\"C:\\资料 路径\\\\\"" &&
                 Quote("a\"b") == "\"a\\\"b\"";
+            ShowSnapshot(new Dictionary<string, object> {
+                { "status", "COMPLETED" }, { "phase", "COMPLETED" }, { "revision", true },
+                { "accepted", 3 }, { "total", 3 }, { "translated", 5 }, { "translation_total", 5 },
+                { "usage", new Dictionary<string, object> { { "prompt_tokens", 97 }, { "completion_tokens", 31 } } }
+            });
+            UpdateButtons();
+            return initial && save.Enabled && !resume.Enabled && progress.Value == 100 &&
+                phase.Text.Contains("3 / 3") && phase.Text.Contains("5 / 5") &&
+                usage.Text.Contains("97") && usage.Text.Contains("31");
         }
     }
 }
