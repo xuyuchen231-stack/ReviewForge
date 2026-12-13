@@ -1,4 +1,5 @@
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -14,6 +15,7 @@ class FreshPowerShellTests(unittest.TestCase):
         self.assertIn('fresh_launcher.py',text)
         self.assertIn("'--literature-path'",text)
         self.assertNotIn('Invoke-Expression',text)
+    @unittest.skipUnless(sys.platform == 'win32', 'Requires Windows PowerShell 5')
     def test_script_parses_in_windows_powershell_5(self):
         script=str(ROOT/'Run-ReviewForge.ps1').replace("'","''")
         command="$errors=$null;$tokens=$null;[System.Management.Automation.Language.Parser]::ParseFile('"+script+"',[ref]$tokens,[ref]$errors)|Out-Null;if($errors){$errors|Out-String|Write-Output;exit 1}"
