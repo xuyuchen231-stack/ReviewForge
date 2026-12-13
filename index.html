@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="ReviewForge 本地科研综述工作台。管理资料、检查点、用量以及双语 PDF 和 Overleaf 交付。">
+  <meta name="color-scheme" content="light">
+  <title>ReviewForge · 本地科研综述工作台</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="wrap navigation">
+      <a class="wordmark" href="./" aria-label="ReviewForge 首页"><span class="mark" aria-hidden="true">R</span>ReviewForge</a>
+      <nav aria-label="主要导航">
+        <a href="#workflow">工作流程</a>
+        <a href="#install">安装</a>
+        <a href="https://github.com/xuyuchen231-stack/ReviewForge">GitHub ↗</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    <div class="wrap hero">
+      <div>
+        <p class="platform">WINDOWS · 科研综述</p>
+        <h1>在本机完成<br>你的科研综述。</h1>
+        <p class="lede">选择稿件和参考文献，从写作、审阅和翻译接续到交付。每次打开，都能看到当前阶段、检查点和已记录的 token 用量。</p>
+        <div class="downloads">
+          <a class="primary" href="https://github.com/xuyuchen231-stack/ReviewForge/releases/download/desktop-v0.1.0/ReviewForge-Setup-x64.exe">下载 Windows 安装包 <span aria-hidden="true">↓</span></a>
+          <a class="secondary" href="https://github.com/xuyuchen231-stack/ReviewForge/releases/tag/desktop-v0.1.0">版本与校验值 ↗</a>
+        </div>
+        <p class="requirements">0.1.0 · Windows 10/11 x64 · 需要 Python 3.10+、PyMuPDF 和 XeLaTeX</p>
+      </div>
+      <div class="surface" aria-label="ReviewForge 工作台功能示意">
+        <div class="surface-head">
+          <span><span class="tiny-mark" aria-hidden="true">R</span> ReviewForge</span>
+          <span class="local"><i></i> 本地工作台</span>
+        </div>
+        <div class="surface-content">
+          <div class="pane">
+            <span class="caption">新建综述</span>
+            <div class="field"><b>研究主题</b><span>发酵过程的混合建模</span></div>
+            <div class="field"><b>稿件</b><span>选择本地文件</span></div>
+            <div class="field"><b>参考文献</b><span>选择本地文件</span></div>
+          </div>
+          <div class="pane state">
+            <span class="caption">任务状态</span>
+            <ol>
+              <li>检索与证据</li>
+              <li>写作与审阅</li>
+              <li>翻译与导出</li>
+            </ol>
+            <div class="formats"><span>EN PDF</span><span>ZH PDF</span><span>Overleaf ZIP</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <section class="wrap workflow" id="workflow">
+      <h2>从稿件到交付</h2>
+      <div class="steps">
+        <article><h3>选择资料</h3><p>输入主题，选择本地稿件和参考文献，使用已配置的 TokenHarbor 免费账户。</p></article>
+        <article><h3>查看与续跑</h3><p>从已有检查点继续，查看任务阶段和已记录用量。运行锁避免重复启动同一任务。</p></article>
+        <article><h3>导出双语成果</h3><p>运行时核验完成后，将两份 PDF 与完整的 Overleaf ZIP 复制到指定目录。</p></article>
+      </div>
+    </section>
+    <section class="wrap install" id="install">
+      <h2>安装与配置</h2>
+      <p>双击安装包，从开始菜单打开 ReviewForge。用「检查运行环境」核对 Python、PyMuPDF 和 XeLaTeX，再选择本机的免费 API 配置文件。</p>
+      <p>稿件文件、检查点和密钥配置都保存在本机。运行时，配置的推理服务会收到生成和审阅所需的内容，公开文献服务会收到检索词。</p>
+      <a href="https://github.com/xuyuchen231-stack/ReviewForge/blob/main/desktop/README.md">查看完整安装说明 ↗</a>
+    </section>
+  </main>
+  <footer><div class="wrap"><span>ReviewForge</span><a href="https://github.com/xuyuchen231-stack/ReviewForge/issues">报告问题 ↗</a></div></footer>
+</body>
+</html>
