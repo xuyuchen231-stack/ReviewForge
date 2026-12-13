@@ -15,3 +15,5 @@ The work-unit count is phase-specific. The token display is based on the existin
 ## Build
 
 Run **.\desktop\Build-Installer.ps1 -InnoCompiler 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'** from the repository on Windows. The build uses the Windows .NET Framework compiler, stages public tracked runtime files, runs the desktop construction check, compiles the installer, and records its SHA-256. Output defaults to **desktop-dist**. The installer is unsigned unless the publisher applies a separate Windows signing certificate.
+
+Run **.\desktop\Build-Installer.ps1 -CheckOnly** to compile the desktop and run its self-test without installing Inno Setup or building an installer. The Windows CI job uses this same command.

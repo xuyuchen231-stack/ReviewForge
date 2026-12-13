@@ -1,15 +1,18 @@
 param(
     [string]$InnoCompiler,
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '0.1.0',
-    [string]$OutputDirectory = ''
+    [string]$OutputDirectory = '',
+    [switch]$CheckOnly
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $repo 'desktop-dist' }
 $out = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Path $out -Force | Out-Null
-if (-not $InnoCompiler) { $InnoCompiler = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Inno Setup 6\ISCC.exe' }
-if (-not (Test-Path -LiteralPath $InnoCompiler -PathType Leaf)) { throw 'Set -InnoCompiler to the installed ISCC.exe.' }
+if (-not $CheckOnly) {
+    if (-not $InnoCompiler) { $InnoCompiler = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Inno Setup 6\ISCC.exe' }
+    if (-not (Test-Path -LiteralPath $InnoCompiler -PathType Leaf)) { throw 'Set -InnoCompiler to the installed ISCC.exe.' }
+}
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) { throw 'The Windows .NET Framework C# compiler is required.' }
 
@@ -23,6 +26,10 @@ $compilerArgs = @('/nologo','/target:winexe','/platform:x64','/optimize+','/code
 if ($LASTEXITCODE -ne 0) { throw 'Desktop compilation failed.' }
 $smoke = Start-Process -FilePath $app -ArgumentList '--self-test' -WindowStyle Hidden -Wait -PassThru
 if ($smoke.ExitCode -ne 0) { throw 'Desktop construction and argument handling check failed.' }
+if ($CheckOnly) {
+    [pscustomobject]@{ DesktopExe=$app; Check='COMPILE_AND_SELF_TEST_PASSED' }
+    return
+}
 
 # Copy only public tracked runtime files. Private workspaces are never eligible.
 $gitPath = $repo.Replace('\','/')

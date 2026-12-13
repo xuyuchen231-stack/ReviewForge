@@ -3,10 +3,13 @@ on:
   push:
     paths:
       - 'reviewforge-runtime/**/*.py'
+      - 'desktop/**'
       - '.github/workflows/reviewforge-quality.yml'
   pull_request:
     paths:
       - 'reviewforge-runtime/**/*.py'
+      - 'desktop/**'
+      - '.github/workflows/reviewforge-quality.yml'
   workflow_dispatch:
 
 jobs:
@@ -25,6 +28,10 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      - name: Compile Windows desktop and run its self-test
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\desktop\Build-Installer.ps1 -CheckOnly -OutputDirectory "$env:RUNNER_TEMP\reviewforge-desktop"
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
