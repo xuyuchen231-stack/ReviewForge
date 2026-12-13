@@ -4,17 +4,19 @@
 
 # ReviewForge
 
-**Research-review automation · Windows Runtime + ChatGPT Skill**
+**Scientific manuscript workbench · Codex/ChatGPT Skill + Windows Runtime**
 
-![Python](https://img.shields.io/badge/Python-3.10%2B-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-informational) ![LaTeX](https://img.shields.io/badge/Output-LaTeX%20%2F%20PDF-success) ![Status](https://img.shields.io/badge/Status-v4%20source%20snapshot-yellow)
+![Python](https://img.shields.io/badge/Python-3.10%2B-blue) ![Platform](https://img.shields.io/badge/Platform-Windows-informational) ![LaTeX](https://img.shields.io/badge/Output-LaTeX%20%2F%20PDF-success)
 
 **English** | [简体中文](README.zh-CN.md)
 
-**AI-assisted scientific review writing, literature discovery, multi-model peer review, and bilingual LaTeX publishing.**
+**Scientific literature reviews and original research manuscripts with traceable evidence, reproducible analysis checks, submission-readiness review, and bilingual LaTeX/PDF delivery.**
+
+The [pre-submission audit](reviewforge/references/pre-submission-audit.md) covers input quality, analytical design, result verification, code changes, and clean reproduction. For venue positioning, it compares the draft with relevant published papers and the target venue’s author guidance. The [original research entry point](reviewforge/references/original-research.md) supports a local PowerShell workflow for independent-group studies with one numerical endpoint per unit.
 
 [中文使用指南](reviewforge-runtime/README_V4_ZH.md) · [Windows Runtime](reviewforge-runtime/) · [ChatGPT Skill](reviewforge/) · [Limitations](reviewforge-runtime/LIMITATIONS.md) · [Light-skills integration](reviewforge-runtime/LIGHT_INTEGRATION.md)
 
-> **Project status:** v4 source code and ChatGPT skill are available. This is a research-assistance workflow, not an autonomous scientific fact checker or a guarantee of publication-ready manuscripts.
+> **Project status:** The manuscript skill and Windows runtime are available. Researchers retain responsibility for checking evidence and deciding when a manuscript is ready to submit.
 
 ## Why ReviewForge?
 
@@ -53,7 +55,7 @@ flowchart LR
 
 ## Overview
 
-ReviewForge combines a reusable **ChatGPT Skill** for research-review workflows with a separate **Windows Python Runtime** for repeatable, checkpointed manuscript processing. It is designed to help researchers develop substantive literature reviews, identify unsupported claims, compare modeling approaches, improve manuscript structure, and produce bilingual LaTeX documents.
+ReviewForge combines a reusable **manuscript skill** with a separate **Windows runtime**. Review workflows compare published results and trace claims to sources. Original research workflows connect analyses to reported results. The runtime offers checkpointed review processing and local original-research export for the supported study design.
 
 The included example workflow targets **hybrid modeling of microbial fermentation**, particularly dynamic prediction under changing feeding and induction policies. The approach can be adapted to other scientific fields.
 

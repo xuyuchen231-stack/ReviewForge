@@ -6,7 +6,9 @@
 
 [English](README.md) · [快速开始](#快速开始) · [工作流程](#工作流程) · [常见问题](#常见问题)
 
-> 面向科研综述写作的 AI 辅助工具：文献元数据检索、双模型写作与审稿、逐节修订、引用审计、英中 LaTeX/PDF 输出。
+> 一个面向科研综述和原创论文的工作台，支持文献证据整合、逐节返修、分析复现核查、投稿前自审和中英文 LaTeX/PDF 导出。
+
+[投稿前核查](reviewforge/references/pre-submission-audit.md)提供五项分析检查，并可按期刊指南和同刊已发表论文评估投稿匹配度。[原创研究入口](reviewforge/references/original-research.md)提供 PowerShell 一键分析与导出，适用于每个独立实验单位只有一个数值终点的组间比较。
 
 ## 项目简介
 
@@ -32,8 +34,8 @@ RF_FALLBACK_MODEL=your_fallback_model_id
 
 | 方式 | 适合任务 | 入口 |
 | --- | --- | --- |
-| ChatGPT Skill | 在对话中分析综述结构、比较文献、审查论证与修改稿件 | [reviewforge/SKILL.md](reviewforge/SKILL.md) |
-| Windows Runtime v4 | 在自己的电脑上批量处理 LaTeX 项目、记录检查点、编译 PDF | [运行程序](reviewforge-runtime/README_V4_ZH.md) |
+| Codex / ChatGPT 技能 | 比较文献、修改综述或原创论文、复核分析与投稿匹配度 | [reviewforge/SKILL.md](reviewforge/SKILL.md) |
+| Windows 运行程序 | 接续已有综述任务、运行支持的原创分析、导出 LaTeX 与 PDF | [运行程序](reviewforge-runtime/README_V4_ZH.md) |
 
 **注意：** Skill 本身不能在电脑上无人值守运行九小时；需要使用单独的 Windows Runtime。
 

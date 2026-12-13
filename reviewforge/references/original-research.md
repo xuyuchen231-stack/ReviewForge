@@ -24,4 +24,6 @@ To reproduce the example, obtain the public [PlantGrowth CSV](https://raw.github
 
 ## Review and delivery
 
+For original computations supporting manuscript claims, apply the relevant [analysis checks](pre-submission-audit.md#five-checks-for-manuscript-analysis) before marking the results verified. Use the venue comparison when asked to evaluate journal fit or submission readiness.
+
 Use the existing figure and bilingual delivery guidance for the requested output, starting with [bilingual scientific assets](bilingual-scientific-assets.md) and [figure storyboard](figure-storyboard-and-critique.md). Reconcile key values across analysis outputs, tables, figures, prose, abstract and translated versions. Use [offline regression](offline-regression.md) for known mismatches and inspect final rendered pages. Report any scientific question that remains unresolved with its affected claim. Keep experiments, results, approvals and author records tied to supplied evidence.
