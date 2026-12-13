@@ -63,6 +63,12 @@ Assess study quality using criteria suited to the design and field. Do not apply
 5. Run a cross-section pass for consistent definitions, scope, causal language, abbreviations, figure/table callouts, and repeated or contradictory claims.
 6. If using a journal target, inspect its current author instructions from an official source. Treat patterns from benchmark articles as editorial examples, not formal requirements.
 
+## Selecting figures and mapping validation evidence
+
+Before adding figures, identify a question the current text or plate leaves unresolved. Compare two encodings, check the complete eligible set against source tables, and record why each candidate is added, merged, deferred or omitted. Preserve unstable and missing rows. At the actual printed width, verify two values and one exception, then inspect the compiled page in grayscale.
+
+For a cross-study matrix, separate evaluations within a study. Link shared cohorts and retain per-split counts. Separate fit, adaptation, held-out testing, simulation, within-run feedback and between-run updates. Distinguish unverified execution, unreported evidence and dimensions outside the task. Keep a row-level ledger with sources, locators, units and exclusions. Do not infer prevalence from selected examples. In a repository checkout see reviewforge/references/figure-selection.md and optionally run python reviewforge-runtime/evidence_matrix_check.py ledger.csv for structural checks. Source and visual review remain separate.
+
 ## Quality gates
 
 Do not mark a manuscript claim verified unless its source and location are inspectable and semantically support it. Maintain these statuses: `verified-full-text`, `verified-abstract-only`, `metadata-only`, `conflicted`, `unsupported`, or `not-checked`.
