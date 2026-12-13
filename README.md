@@ -1,3 +1,5 @@
+**Windows desktop** · [Download and setup](https://xuyuchen231-stack.github.io/ReviewForge/) · [Requirements and build instructions](desktop/README.md)
+
 > Current prepared-task entry: [one-command PowerShell launch and checkpoint continuation](reviewforge-runtime/README_POWERSHELL_ZH.md). Completed artifacts are verified without a new API request; unfinished tasks keep their original scientific, translation and usage ledgers.
 >
 > Legacy candidate workflow: [v4.2 whole-subsection critical synthesis](reviewforge-runtime/README_SYNTHESIS_ZH.md). Existing v4 workspaces remain supported; they are not an automatic fallback for current incremental tasks.

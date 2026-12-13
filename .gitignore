@@ -27,3 +27,4 @@ reviewforge-runtime/ReviewForge_Results.zip
 
 # Local manuscripts, raw model responses, validation runs and delivery artifacts.
 /output/
+/desktop-dist/
