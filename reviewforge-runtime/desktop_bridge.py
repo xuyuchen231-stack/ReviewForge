@@ -45,6 +45,7 @@ def locked(path):
 
 
 def fresh_snapshot(job):
+    job = job.resolve()
     launch = Path(read(job / 'fresh_entry.json')['launch_directory']).resolve()
     if not launch.is_relative_to(job / 'fresh_runs'):
         raise ValueError('Invalid fresh run location')

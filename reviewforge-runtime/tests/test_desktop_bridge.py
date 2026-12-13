@@ -32,7 +32,7 @@ class DesktopBridgeTests(unittest.TestCase):
         initial, resumed = (row.args[0] for row in launch.call_args_list)
         self.assertEqual(initial['worker_script'], resumed['worker_script'])
         pointer = desktop.read(job / 'fresh_entry.json')
-        self.assertEqual(pointer['invocation']['manuscript_path'], str(self.manuscript))
+        self.assertEqual(pointer['invocation']['manuscript_path'], str(self.manuscript.resolve()))
         self.assertFalse(list(job.rglob('*.env')))
         self.assertNotIn('not-a-key', json.dumps(pointer))
 
@@ -45,7 +45,7 @@ class DesktopBridgeTests(unittest.TestCase):
         journal.finish(token, 'RETURNED', {'prompt_tokens': 47, 'completion_tokens': 13})
         with desktop.RunLock(launch / 'background.lock'), \
              patch.object(desktop, 'start_background', side_effect=AssertionError('duplicate send')):
-            current = desktop.resume(job)
+            current = desktop.resume(job / '..' / job.name)
         self.assertTrue(current['running'])
         self.assertEqual(current['usage']['prompt_tokens'], 47)
         self.assertEqual(current['usage']['completion_tokens'], 13)

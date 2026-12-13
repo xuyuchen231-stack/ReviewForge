@@ -31,6 +31,13 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      - name: Use a canonical Windows temporary directory for tests
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $temp = (New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP 'reviewforge-tests')).FullName
+          $temp = (Resolve-Path -LiteralPath $temp).Path
+          [IO.File]::AppendAllLines($env:GITHUB_ENV, @("TEMP=$temp", "TMP=$temp", "TMPDIR=$temp"), [Text.UTF8Encoding]::new($false))
       - name: Compile Windows desktop and run its self-test
         if: runner.os == 'Windows'
         shell: powershell
