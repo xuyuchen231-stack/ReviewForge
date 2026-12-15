@@ -512,6 +512,10 @@ or journal readiness.
 
 ### Original scientific-figure contract
 
+Before adding figures or revising a data-light manuscript, use [figure selection](references/figure-selection.md)
+to identify missing comparisons, reconcile excluded rows, and decide which candidates merit space.
+For cross-study validation maps, follow the evaluation-level ledger and final reading tests in that guide.
+
 For figure redesigns, use [figure storyboard and rendered critique](references/figure-storyboard-and-critique.md)
 before drawing. Bind visual objects, localized labels and connections to the source
 and use the existing final-size inspection to evaluate actual rendered panels.
