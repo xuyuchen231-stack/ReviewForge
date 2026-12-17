@@ -58,6 +58,16 @@ class CoverageTests(unittest.TestCase):
         return search.run_search(self.path/'audit',self.client,'Hybrid fermentation',
                                  existing=['10.1234/early'],options=options or PLAN)
 
+    def test_legacy_sici_dois_survive_source_text_and_provider_records(self):
+        prefix = '10.1234/(sici)1097-0290(19970620)54:6'
+        key = prefix + '<549::aid-bit6>3.0.co;2-j'
+        for doi in (key, key.replace('<','%3C').replace('>','%3E'),
+                    key.replace('<','&lt;').replace('>','&gt;')):
+            self.assertEqual([key], search.identifiers(r'\url{https://doi.org/' + doi + '}.'))
+            self.assertEqual(key, search._convert('Crossref', {'DOI': doi.upper()})['doi'])
+        self.assertEqual([], search.identifiers(prefix))
+        self.assertEqual(['10.1234/foo'], search.identifiers('<a>10.1234/foo</a>'))
+
     def test_real_paths_dedup_and_benchmark_separation(self):
         report, rows = self.run_plan()
         self.assertEqual(report['status'],'retrieved')

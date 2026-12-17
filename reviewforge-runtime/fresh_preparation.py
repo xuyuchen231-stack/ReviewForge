@@ -17,12 +17,20 @@ from pathlib import Path
 from reviewforge import atomic_json
 
 POLICY='fresh-source-preparation-v1'
-DOI=re.compile(r'10\.\d{4,9}/[^\s<>"{}]+',re.I)
+# Legacy SICI suffixes include an article identifier in angle brackets.
+# Keep those delimiters without consuming HTML tags on ordinary DOI links.
+DOI=re.compile(r'10\.\d{4,9}/(?:\(sici\)[^\s<>"{}]+'
+               r'(?:<|%3c|&lt;)[^\s<>"{}]+?(?:>|%3e|&gt;)[^\s<>"{}]+'
+               r'|(?!\(sici\))[^\s<>"{}]+)', re.I)
 SUPPORTED={'.pdf','.bib','.ris','.json','.txt','.md','.tex','.docx'}
 
 
 def digest(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-def identity(doi):return re.sub(r'^https?://(?:dx\.)?doi\.org/','',str(doi).strip(),flags=re.I).rstrip('.,;').lower()
+def identity(doi):
+    value = re.sub(r'^https?://(?:dx\.)?doi\.org/','',str(doi).strip(),flags=re.I).rstrip('.,;').lower()
+    if '/(sici)' in value:
+        value = value.replace('%3c','<').replace('%3e','>').replace('&lt;','<').replace('&gt;','>')
+    return value
 def load(path):return json.loads(Path(path).read_text(encoding='utf-8'))
 def escape(value):
     return ''.join({'\\':r'\textbackslash{}','{':r'\{','}':r'\}','$':r'\$','&':r'\&',
