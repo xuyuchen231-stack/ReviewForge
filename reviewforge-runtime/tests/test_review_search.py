@@ -68,6 +68,129 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual([], search.identifiers(prefix))
         self.assertEqual(['10.1234/foo'], search.identifiers('<a>10.1234/foo</a>'))
 
+    def test_europe_small_pages_retain_scope_until_record_limit(self):
+        def fetch(url):
+            if 'ebi.ac.uk' not in url:
+                return self.fetch(url)
+            self.calls.append(url)
+            args = parse_qs(urlsplit(url).query)
+            offset = {'*':0, 'next20':20, 'next40':40}[args['cursorMark'][0]]
+            n = int(args['pageSize'][0])
+            self.assertLessEqual(n,20)
+            self.assertEqual('lite',args['resultType'][0])
+            return json.dumps(dict(hitCount=77,nextCursorMark='next'+str(offset+n),
+                resultList={'result':[dict(doi='10.1234/t'+str(i),title=str(i))
+                                      for i in range(offset,offset+n)]})).encode()
+        self.client.fetch = fetch
+        opts = dict(PLAN, page_size=23, pages=2, epmc_lite=True)
+        report,rows = self.run_plan(opts)
+        self.assertEqual('retrieved',report['status'])
+        self.assertIn('10.1234/t45',rows)
+        self.assertNotIn('10.1234/t46',rows)
+        self.assertTrue(report['bounded_windows'])
+        calls = list(self.calls)
+        self.assertEqual(self.run_plan(opts),(report,rows))
+        self.assertEqual(calls,self.calls)
+
+    def test_timeout_on_second_cursor_recovers_unread_tail_only(self):
+        def fetch(url):
+            if 'ebi.ac.uk' not in url:
+                return self.fetch(url)
+            self.calls.append(url)
+            args = parse_qs(urlsplit(url).query)
+            offset = 0 if args['cursorMark'] == ['*'] else 20
+            size = int(args['pageSize'][0])
+            if offset and size == 20:
+                raise TimeoutError()
+            if offset:
+                self.assertEqual(size,130)
+                self.assertEqual(args['cursorMark'],['a+b=='])
+            return json.dumps(dict(hitCount=212,nextCursorMark='a+b==',
+                resultList={'result':[dict(doi='10.1234/page'+str(i),title='title '+str(i))
+                                    for i in range(offset,offset+size)]})).encode()
+        self.client.fetch=fetch
+        opts=dict(PLAN,page_size=75,pages=2,epmc_lite=True)
+        report,rows=self.run_plan(opts)
+        self.assertEqual(len(report['failures']),3)
+        self.assertTrue(all(w['complete'] for w in report['europe_pmc_windows']))
+        self.assertEqual(report['europe_pmc_windows'][0]['returned'],150)
+        self.assertEqual(len(rows['10.1234/page20']['origins']),3)
+        self.assertNotIn('10.1234/page150',rows)
+        before = list(self.calls)
+        self.assertEqual(self.run_plan(opts), (report,rows))
+        self.assertEqual(before,self.calls)
+
+    def test_repository_wait_never_starts_large_page_during_cooldown(self):
+        self.block=True
+        report,_=self.run_plan(dict(PLAN,page_size=75))
+        self.assertEqual(report['status'],'waiting')
+        self.assertEqual(sum('ebi.ac.uk' in u for u in self.calls),1)
+        self.assertFalse(any(w['complete'] for w in report['europe_pmc_windows']))
+
+    def test_stalled_cursor_is_not_completion(self):
+        def fetch(url):
+            if 'ebi.ac.uk' in url:
+                return json.dumps(dict(hitCount=60,nextCursorMark='*',
+                    resultList={'result':[dict(doi='10.1234/abc')]})).encode()
+            return self.fetch(url)
+        self.client.fetch=fetch
+        report,_=self.run_plan()
+        self.assertEqual(report['status'],'partial')
+        self.assertEqual(len(report['incomplete_paging']),3)
+
+    def test_comparison_separates_targeted_seeds_and_cross_run_recovery(self):
+        first=self.path/'first'
+        second=self.path/'second'
+        ids=[SEED,'10.1234/archive','10.1234/new','10.1234/not-returned']
+        def fetch(url):
+            if 'datacite.org' in url:
+                return json.dumps(dict(data=[],meta=dict(total=0))).encode()
+            return self.fetch(url)
+        old=fresh.ResearchClient(self.path/'prior-cache',fetch)
+        search.run_search(first,old,'topic',ids,PLAN)
+        opts=dict(PLAN,titles=['network constraints'],datasets=['yeast measurements'],
+                  rank_terms=['mechanistic kinetics'])
+        def with_seed(url):
+            data=self.fetch(url)
+            if 'query.title=' in url:
+                payload=json.loads(data)
+                payload['message']['items'][0].update(DOI=SEED)
+                return json.dumps(payload).encode()
+            return data
+        self.client.fetch=with_seed
+        _,rows=search.run_search(second,self.client,'topic',ids+['10.1234/extra'],opts)
+        delta=search.compare_search(first,second,rows)
+        self.assertEqual(delta['total'],4)
+        self.assertEqual(delta['baseline'],1)
+        self.assertEqual(delta['cumulative'],2)
+        self.assertEqual(delta['targeted_only'],[SEED])
+        self.assertEqual(delta['still_missing'],['10.1234/not-returned'])
+        self.assertEqual(set(delta['newly_recovered']),{'10.1234/archive'})
+        self.assertFalse(delta['scientific_review_passed'])
+        self.assertTrue(any('query.title=' in url for url in self.calls))
+        self.assertTrue(any('rows=1000' in url for url in self.calls))
+        with self.assertRaises(ValueError):
+            search.compare_search(second,first,rows)
+
+    def test_optional_filters_cannot_disclose_held_out_dois(self):
+        for key in ('titles','datasets','rank_terms'):
+            for values in ([BENCH], [''],['x']*25):
+                with self.assertRaises(ValueError):
+                    search.search_plan('topic',dict(PLAN,**{key:values}))
+        with self.assertRaises(ValueError):
+            search.search_plan('topic',dict(epmc_lite='true'))
+
+    def test_default_topic_search_adds_mechanisms_and_repository_aliases(self):
+        plan=search.search_plan('Hybrid models of fermentation')
+        self.assertTrue(plan['datasets'] and plan['titles'])
+        self.assertEqual(plan,search.search_plan('Hybrid models of fermentation',plan))
+        self.assertNotIn('datasets',search.search_plan('Hybrid models of fermentation',PLAN))
+
+    def test_compact_rank_record_alone_does_not_prove_a_claim(self):
+        item=dict(doi='10.1234/test',title='Hybrid fermentation',disposition='awaiting_screen',
+                  origins=[dict(provider='Crossref',axis='rank_terms')])
+        self.assertEqual([],list(search.intake({'a':item})))
+
     def test_real_paths_dedup_and_benchmark_separation(self):
         report, rows = self.run_plan()
         self.assertEqual(report['status'],'retrieved')

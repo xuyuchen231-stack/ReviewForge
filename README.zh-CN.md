@@ -81,6 +81,8 @@ v4 写作和审稿默认采用服务商的输出预算。可通过 `RF_MAX_OUTPU
 .\reviewforge-runtime\Run-ReviewForge.ps1 -SearchOnly -Topic "Hybrid modelling of microbial fermentation" -ManuscriptPath .\main.tex -JobDirectory .\search-audit
 ```
 
+再次补检时，使用新任务目录并添加 `-CompareSearch .\search-audit\literature_search`，按原书目逐条查看新增命中和剩余遗漏。`-SearchPlan` 可单独指定标题检索、数据集检索和深入排名核查。详见[检索覆盖率说明](reviewforge/references/literature-search.md#diagnose-missing-bibliography-entries)。
+
 查阅任务目录中 `literature_search/report.json` 的检索状态。部分检索失败会保留记录。候选文献仍须核查原文，不能按检索命中数统计独立实验。
 
 ## 工作流程
