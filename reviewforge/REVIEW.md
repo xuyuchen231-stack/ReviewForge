@@ -2,6 +2,10 @@
 
 Use this skill for scientific review articles. Preserve scientific meaning and trace every important empirical claim to an inspectable primary source. Never invent a citation, DOI, study result, or journal standard.
 
+## Search before synthesis
+
+After defining the question, follow the [literature search procedure](references/literature-search.md) before drafting or expanding the evidence base. Use independent broad, validation and counterevidence queries, trace both citation directions and record retrieval against prespecified papers. Preserve the original search record during updates. Distinguish discovery, screening and scientific acceptance. For an existing manuscript, use the search-only entry without restarting writing or reviewing unchanged claims.
+
 ## Acceptance for final-only manuscript tasks
 
 ### Default review-delivery contract for this workflow
@@ -354,7 +358,7 @@ Only for a workspace explicitly using legacy v4, use its existing ReviewForge v4
 ### Stage contracts
 
 1. **File intake / continuity**: inventory the author's `.tex` file, `.bib` database, original figure files and styles; hash the original; protect it from overwrite. Learn from `light-file-reading`, `light-memory-pm`, and `light-orchestrator`.
-2. **Literature map**: search multiple thematic axes through OpenAlex, verify DOI registrations with Crossref, de-duplicate records, and preserve search queries, failures and dates. Learn from `light-literature-search`. Metadata verification is not content verification.
+2. **Literature map**. Apply the [search procedure](references/literature-search.md) to the model families, competing explanations and validation data. Verify the original material behind every result.
 3. **Argument and critical synthesis**: differentiate new operating-policy validation from fitting or state-estimation claims; compare rate/parameter/residual approaches. Borrow claim-evidence and overclaim gates from `light-paper-writing`, review criticality from `light-review-rebuttal`, and integrity rules from `light-research-ethics`.
 4. **Citation and evidence**: count distinct citekeys actually present in the manuscript, not library entries. Prevent fabricated references and distinguish registered DOI metadata from verified scientific support. Learn from `light-citation`.
 5. **Visual and bilingual consistency**: preserve equation commands, figure/table bodies, labels and citations; compare Chinese and English citekeys and terminology. Learn from `light-figure` and `light-consistency`.

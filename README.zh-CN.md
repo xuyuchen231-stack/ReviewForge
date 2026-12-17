@@ -73,11 +73,21 @@ v4 写作和审稿默认采用服务商的输出预算。可通过 `RF_MAX_OUTPU
 
 详细参数、输出目录与升级说明见 [Windows 中文操作手册](reviewforge-runtime/README_V4_ZH.md)。
 
+## 为已有综述查漏
+
+新综述在写作前分别检索模型与方法、独立验证和反例，沿参考文献和引用论文双向追踪，并按 DOI 核对已知文献的找回情况。[检索说明](reviewforge/references/literature-search.md)列出同义词、对照文献、查询上限和失败记录的配置方式。已有稿件可用以下命令单独查漏，无需模型密钥。稿件留在本机，只向学术服务发送公开检索词和引文标识符。
+
+```powershell
+.\reviewforge-runtime\Run-ReviewForge.ps1 -SearchOnly -Topic "Hybrid modelling of microbial fermentation" -ManuscriptPath .\main.tex -JobDirectory .\search-audit
+```
+
+查阅任务目录中 `literature_search/report.json` 的检索状态。部分检索失败会保留记录。候选文献仍须核查原文，不能按检索命中数统计独立实验。
+
 ## 工作流程
 
 ```mermaid
 flowchart TD
-    A["导入 LaTeX、BibTeX、图片"] --> B["文献发现：OpenAlex"]
+    A["导入 LaTeX、BibTeX、图片"] --> B["多库检索与引文追踪"]
     B --> C["DOI 元数据核对：Crossref"]
     C --> D["逐节写作与结构保护"]
     D --> E["独立模型审稿"]

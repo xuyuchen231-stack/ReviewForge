@@ -201,7 +201,7 @@ def _scaffold(topic,rows):
 
 
 def prepare(job,topic,literature_paths=(),manuscript_path=None,min_references=60,
-            max_candidates=120,discover=True,client=None):
+            max_candidates=120,discover=True,client=None,search_plan=None):
     job=Path(job).resolve();job.mkdir(parents=True,exist_ok=True)
     if not str(topic).strip():raise ValueError('A nonempty review topic is required')
     if not 1<=min_references<=max_candidates<=500:raise ValueError('Invalid bounded research coverage')
@@ -211,6 +211,7 @@ def prepare(job,topic,literature_paths=(),manuscript_path=None,min_references=60
         raise ValueError('Place the output job outside an imported literature directory')
     manifest={'version':1,'policy':POLICY,'topic':str(topic).strip(),'inputs':{str(p):digest(p) for p in files},
               'min_references':min_references,'max_candidates':max_candidates,'discover':bool(discover)}
+    if search_plan is not None:manifest['search_plan']=search_plan
     bound=job/'research_inputs.json';checkpoint=job/'research_checkpoint.json'
     if bound.exists():
         if load(bound)!=manifest:raise ValueError('Bound research input changed; preserve the existing job and its budgets')
@@ -234,10 +235,30 @@ def prepare(job,topic,literature_paths=(),manuscript_path=None,min_references=60
             'text_sha256':hashlib.sha256(draft.encode('utf-8')).hexdigest(),
             'original_path':str(snapshot),'role':'author_context_not_primary_evidence',
             'formula_conversion_verified':False})
-        for doi in dict.fromkeys(identity(x.group()) for x in DOI.finditer(draft)):
+        from review_search import identifiers
+        for doi in identifiers(draft):
             records.append(client.lookup(doi))
     locally_assigned={identity(row.get('doi','')) or row.get('source_id') for row in records}
-    if discover:records+=client.search(str(topic),max_candidates)
+    search_report=None
+    if discover:
+        if isinstance(client, ResearchClient):
+            from review_search import run_search, intake
+            search_report,bank=run_search(job/'literature_search',client,str(topic),locally_assigned,
+                                          search_plan,digest(author) if author else '')
+            atomic_json(ws/'search_coverage.json',search_report)
+            if search_report['status']=='waiting':
+                from research_wait import ResearchCooldown
+                raise ResearchCooldown(max(search_report['deferred_until'].values()))
+            if search_report['status']=='failed':
+                result={'status':'BLOCKED_SEARCH_COVERAGE','workspace':str(ws),
+                        'search':search_report,'scientific_review_passed':False,
+                        'manuscript_complete':False,'budgets_reset':False}
+                atomic_json(checkpoint,result)
+                return result
+            records.extend(intake(bank,client,str(topic)))
+        else:
+            # Legacy injected adapters implement only the original catalogue interface.
+            records+=client.search(str(topic),max_candidates)
     unique={}
     for row in records:
         key=identity(row.get('doi','')) or row.get('source_id')
@@ -252,7 +273,7 @@ def prepare(job,topic,literature_paths=(),manuscript_path=None,min_references=60
         row['topic_screen']={'matched_terms':sorted(t for t in topic_tokens if t in hay),'status':'candidate_not_scientifically_screened'}
         required_matches=min(2,len(topic_tokens))
         if key in locally_assigned or score>=required_matches:ranked.append((score,key,row))
-    rows=[r for _,_,r in sorted(ranked,key=lambda x:(-x[0],x[1]))[:max_candidates]]
+    rows=[r for _,_,r in sorted(ranked,key=lambda x:(x[1] not in locally_assigned,-x[0],x[1]))[:max_candidates]]
     entries=[];sources=ws/'sources';sources.mkdir(exist_ok=True)
     for row in rows:
         source_id=identity(row.get('doi','')) or row['source_id']
@@ -290,6 +311,19 @@ def prepare(job,topic,literature_paths=(),manuscript_path=None,min_references=60
         'full_text_sources':sum(r['source_access']=='full_text_excerpt' for r in rows),
         'scientific_review_passed':False,'manuscript_complete':False,'paid_models':False,'budgets_reset':False,
         'blocker':'Insufficient relevant inspectable source candidates; metadata alone is not evidence.'}
+    if search_report is not None:
+        result['search']=search_report
+        admitted={r['doi'] for r in rows if r.get('doi')}
+        inspected={r['doi'] for r in unique.values() if r.get('key') and r.get('doi')}
+        relevant={key for _,key,_ in ranked}
+        def decision(key,item):
+            if key in admitted:return 'source_for_review'
+            if key in inspected:return 'no_inspectable_text'
+            if key in relevant:return 'intake_cap'
+            if key in unique:return 'topic_screen'
+            return item['disposition'] if item['disposition']!='awaiting_screen' else 'metadata_lead'
+        atomic_json(job/'literature_search'/'intake.json',
+                    {k:decision(k,v) for k,v in bank.items()})
     if len(rows)>=min_references:
         (ws/'review_en.tex').write_text(_scaffold(topic,rows),encoding='utf-8')
         bib=[]

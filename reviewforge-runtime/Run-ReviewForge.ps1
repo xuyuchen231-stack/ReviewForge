@@ -5,6 +5,8 @@
  [string]$ManuscriptPath,
  [string]$EnvFile,
  [switch]$Check,
+ [switch]$SearchOnly,
+ [string]$SearchPlan,
  [switch]$Foreground,
  [string]$Python=''
 )
@@ -14,18 +16,20 @@ $launcher=Join-Path $PSScriptRoot 'standalone_launcher.py'
 
 if ($Python) {
  if (Test-Path -LiteralPath $Python) { $pythonExecutable=(Resolve-Path -LiteralPath $Python).Path }
- else { $pythonExecutable=(Get-Command -Name $Python -CommandType Application -ErrorAction Stop).Source }
+ else { $pythonExecutable=(Get-Command -Name $Python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
 } else {
- $pythonCommand=Get-Command py -CommandType Application -ErrorAction SilentlyContinue
+ $pythonCommand=Get-Command py -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
  if ($pythonCommand) {
   $interpreterJson=& $pythonCommand.Source -3 -X utf8 -c 'import json,sys;print(json.dumps(sys.executable))'
   if ($LASTEXITCODE -ne 0) { throw 'Python 3 is unavailable.' }
   $pythonExecutable=$interpreterJson | ConvertFrom-Json
  } else {
-  $pythonExecutable=(Get-Command python -CommandType Application -ErrorAction Stop).Source
+  $pythonExecutable=(Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
  }
 }
 
+if (($SearchOnly -or $SearchPlan) -and (-not $Topic)) { throw 'Search requires -Topic.' }
+if ($SearchOnly -and $Check) { throw 'Choose -Check or -SearchOnly.' }
 if ($Topic) {
  if (-not $JobDirectory) {
   $sha=[System.Security.Cryptography.SHA256]::Create()
@@ -39,6 +43,16 @@ if ($Topic) {
  foreach ($item in $LiteraturePath) { $arguments+=@('--literature-path',$item) }
  if ($ManuscriptPath) { $arguments+=@('--manuscript-path',$ManuscriptPath) }
  if ($EnvFile) { $arguments+=@('--env-file',$EnvFile) }
+ if ($SearchPlan) { $arguments+=@('--search-plan',$SearchPlan) }
+ if ($SearchOnly) {
+  $searchArguments=@('-B','-X','utf8',(Join-Path $PSScriptRoot 'review_search.py'),'--job-directory',$jobPath,'--topic',$Topic)
+  foreach ($item in $LiteraturePath) { $searchArguments+=@('--literature-path',$item) }
+  if ($ManuscriptPath) { $searchArguments+=@('--manuscript-path',$ManuscriptPath) }
+  if ($SearchPlan) { $searchArguments+=@('--search-plan',$SearchPlan) }
+  & $pythonExecutable @searchArguments
+  $searchExit=$LASTEXITCODE
+  exit $searchExit
+ }
  $raw=& $pythonExecutable @arguments
  if ($LASTEXITCODE -ne 0) { throw '新任务未启动，请检查输入路径或保留的检查点。' }
  $prepared=$raw | ConvertFrom-Json
