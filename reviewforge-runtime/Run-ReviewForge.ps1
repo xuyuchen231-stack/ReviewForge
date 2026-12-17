@@ -7,6 +7,7 @@
  [switch]$Check,
  [switch]$SearchOnly,
  [string]$SearchPlan,
+ [string]$CompareSearch,
  [switch]$Foreground,
  [string]$Python=''
 )
@@ -29,6 +30,7 @@ if ($Python) {
 }
 
 if (($SearchOnly -or $SearchPlan) -and (-not $Topic)) { throw 'Search requires -Topic.' }
+if ($CompareSearch -and (-not $SearchOnly)) { throw 'Use -CompareSearch with -SearchOnly.' }
 if ($SearchOnly -and $Check) { throw 'Choose -Check or -SearchOnly.' }
 if ($Topic) {
  if (-not $JobDirectory) {
@@ -49,6 +51,7 @@ if ($Topic) {
   foreach ($item in $LiteraturePath) { $searchArguments+=@('--literature-path',$item) }
   if ($ManuscriptPath) { $searchArguments+=@('--manuscript-path',$ManuscriptPath) }
   if ($SearchPlan) { $searchArguments+=@('--search-plan',$SearchPlan) }
+  if ($CompareSearch) { $searchArguments+=@('--compare-search',$CompareSearch) }
   & $pythonExecutable @searchArguments
   $searchExit=$LASTEXITCODE
   exit $searchExit

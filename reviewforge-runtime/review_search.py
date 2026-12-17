@@ -52,6 +52,28 @@ def search_plan(topic, options=None):
                    'microbial fermentation gray-box grey-box soft sensor'],
             validation=['fermentation hybrid model independent validation batches'],
             counterevidence=['bioprocess model extrapolation uncertainty measurement bias'])
+        if not options:
+            options.update(titles=['dynamic flux balance microbial metabolism',
+                                   'bioprocess identifiability parameter estimation',
+                                   'fermentation soft sensor biomass estimation',
+                                   'model predictive control fed batch fermentation',
+                                   'scale down bioreactor mixing gradients'],
+                           datasets=['fermentation process data', 'yeast cultivations',
+                                     'bioreactor online measurements'])
+    # Optional channels stay absent in older frozen plans.
+    for field, limit in (('titles', 24), ('datasets', 8), ('rank_terms', 16)):
+        if field not in options:
+            continue
+        terms = options[field]
+        if (not isinstance(terms, list) or not 1 <= len(terms) <= limit or
+                not all(isinstance(t, str) and 0 < len(t.strip()) <= 250 for t in terms)):
+            raise ValueError('Invalid search terms for ' + field)
+        options[field] = list(dict.fromkeys(' '.join(t.split()) for t in terms))
+        defaults[field] = []
+    if 'epmc_lite' in options:
+        if type(options['epmc_lite']) is not bool:
+            raise ValueError('epmc_lite must be a boolean')
+        defaults['epmc_lite'] = False
     if set(options) - set(defaults):
         raise ValueError('Unknown search plan field')
     plan = {**defaults, **options}
@@ -67,7 +89,8 @@ def search_plan(topic, options=None):
                 not isinstance(x, str) or not doi_key(x) for x in ids):
             raise ValueError('Invalid DOI list for ' + field)
         plan[field] = sorted({doi_key(x) for x in ids})
-    if any(d in ' '.join(plan[k]).lower() for k in AXES for d in plan['benchmarks']):
+    if any(d in ' '.join(plan[k]).lower() for k in (*AXES, 'titles', 'datasets', 'rank_terms') if k in plan
+           for d in plan['benchmarks']):
         raise ValueError('Do not put benchmark DOIs into discovery terms')
     if set(plan['seeds']) & set(plan['benchmarks']):
         raise ValueError('Citation seeds cannot double as withheld benchmarks')
@@ -134,6 +157,8 @@ class Searches:
         self.size = plan['page_size']
         self.cooldowns = {}
         self.previous = {}
+        self.gaps = []
+        self.truncated = []
         self.skipped = set()
 
     def request(self, provider, axis, term, url, page=1, seed=''):
@@ -171,7 +196,8 @@ class Searches:
                 self.record(row, event, idx)
             return data
         except ResearchCooldown as exc:
-            event.update(status='cooldown', retry_not_before_epoch=exc.retry_not_before_epoch)
+            event.update(status='cooldown', retry_not_before_epoch=exc.retry_not_before_epoch,
+                         http=getattr(exc.__cause__, 'code', None))
             self.cooldowns[provider] = exc.retry_not_before_epoch
             self.skipped.add(provider)
             return None
@@ -187,11 +213,87 @@ class Searches:
         key = row['doi'] or event['cache_key'] + '-' + str(rank)
         event['hits'].append(key)
         item = self.rows.setdefault(key, dict(row, origins=[]))
+        if event['axis'] == 'rank_terms' and not item['origins']:
+            item.pop('metadata_verified', None)
+        elif row.get('metadata_verified'):
+            item.update(metadata_verified=True, type=row.get('type',''))
         for name in ('abstract', 'authors', 'year', 'venue', 'title'):
             if row.get(name) and not item.get(name):
                 item[name] = row[name]
         item['origins'].append(dict(axis=event['axis'], provider=event['provider'],
                                    seed=event['seed'], rank=rank, request=event['cache_key']))
+
+    def _europe(self, axis, phrase):
+        # A result window is a record budget, independent of HTTP payload size.
+        # Carry the opaque cursor across small requests, including core -> lite.
+        budget = self.size * self.plan['pages']
+        step = min(self.size, 20)
+        lite = self.plan.get('epmc_lite', False)
+        cursor, seen, count = '*', set(), 0
+        for page in range(1, (budget + step - 1)//step + 1):
+            n = min(step, budget-count)
+            url = _pages('Europe PMC', phrase, n, page, cursor)
+            if lite:
+                url = url.replace('resultType=core','resultType=lite')
+            data = self.request('Europe PMC', axis, phrase, url, page)
+            if not data and self.queries[-1]['status'] == 'failed' and not lite:
+                lite = True
+                data = self.request('Europe PMC', axis, phrase,
+                                    url.replace('resultType=core','resultType=lite'), page)
+            # A slow cursor can exhaust the gateway deadline even with a small response.
+            # Change only the payload size, never the query, cursor, or record ceiling.
+            if (not data and self.queries[-1]['status'] == 'failed'
+                    and budget-count > n and self.queries[-1].get('error') in
+                    ('TimeoutError', 'URLError', 'HTTPError')):
+                failed = self.queries[-1]
+                if failed.get('http') in (None, 408, 500, 502, 504):
+                    window = _pages('Europe PMC', phrase, budget-count, page, cursor)
+                    data = self.request('Europe PMC', axis, phrase,
+                                        window.replace('resultType=core','resultType=lite'), page)
+                    self.queries[-1]['resumes_failed_page'] = failed['cache_key']
+            if not data:
+                if (page == 1 and self.queries[-1]['status'] == 'failed'
+                        and re.fullmatch(r'[\w -]+', phrase)):
+                    narrowed = 'TITLE_ABS:('+' AND '.join(phrase.split())+')'
+                    rescue = _pages('Europe PMC', narrowed, n, 1, '*')
+                    self.request('Europe PMC', axis, narrowed,
+                                 rescue.replace('resultType=core','resultType=lite'), 1)
+                return
+            event = self.queries[-1]
+            count += event['returned']
+            if count >= int(event['total']):
+                return
+            if count >= budget:
+                self.truncated.append(event['cache_key'])
+                return
+            seen.add(cursor)
+            cursor = data.get('nextCursorMark')
+            if not cursor or cursor in seen or not event['returned']:
+                self.gaps.append(event['cache_key'])
+                return
+        self.gaps.append(self.queries[-1]['cache_key'])
+
+    def _supplementary(self):
+        for phrase in self.plan.get('rank_terms', []):
+            url = _url('https://api.crossref.org/works', **{
+                'query.bibliographic':phrase, 'rows':1000, 'offset':0, 'select':'DOI,title'})
+            if self.request('Crossref', 'rank_terms', phrase, url):
+                event = self.queries[-1]
+                if int(event['total'] or 0) > event['returned']:
+                    self.truncated.append(event['cache_key'])
+        for axis, provider in [('titles', 'Crossref'), ('datasets', 'DataCite')]:
+            for phrase in self.plan.get(axis, []):
+                for page in range(1, self.plan['pages']+1):
+                    url = _pages(provider, phrase, self.size, page, '*')
+                    if axis == 'titles':
+                        url = url.replace('query.bibliographic=', 'query.title=')
+                    if not self.request(provider, axis, phrase, url, page):
+                        break
+                    event = self.queries[-1]
+                    if int(event['total'] or 0) <= page*self.size or event['returned'] < self.size:
+                        break
+                    if page == self.plan['pages']:
+                        self.truncated.append(event['cache_key'])
 
     def discover(self):
         for axis in AXES:
@@ -200,34 +302,20 @@ class Searches:
                 if axis == 'validation' and 'Crossref' in providers:
                     providers.append('DataCite')
                 for provider in providers:
-                    cursor = '*'
+                    if provider == 'Europe PMC':
+                        self._europe(axis, phrase)
+                        continue
                     for page in range(1, self.plan['pages']+1):
-                        url = _pages(provider, phrase, self.size, page, cursor)
-                        data = self.request(provider, axis, phrase, url, page)
-                        if data is None and provider == 'Europe PMC' and self.queries[-1].get('status') == 'failed':
-                            # A lightweight metadata response may still recover leads when a
-                            # large core-response request timed out. Preserve the failed URL.
-                            fallback = url.replace('resultType=core', 'resultType=lite')
-                            data = self.request(provider, axis, phrase, fallback, page)
-                            if (data is None and page == 1 and self.queries[-1]['status'] == 'failed'
-                                    and re.fullmatch(r'[\w -]+', phrase)):
-                                # A narrower title/abstract rescue is logged separately. It cannot
-                                # establish coverage of the original full-text query.
-                                narrowed = 'TITLE_ABS:('+' AND '.join(phrase.split())+')'
-                                rescue = _pages(provider, narrowed, self.size, 1, '*')
-                                self.request(provider, axis, narrowed,
-                                             rescue.replace('resultType=core','resultType=lite'), 1)
-                        if data is None:
+                        url = _pages(provider, phrase, self.size, page, '*')
+                        if not self.request(provider, axis, phrase, url, page):
                             break
                         event = self.queries[-1]
                         if event['returned'] < self.size or (event['total'] is not None
                                 and int(event['total']) <= page*self.size):
                             break
-                        if provider == 'Europe PMC':
-                            nxt = data.get('nextCursorMark')
-                            if not nxt or nxt == cursor:
-                                break
-                            cursor = nxt
+                        if page == self.plan['pages'] and event['total'] is not None:
+                            self.truncated.append(event['cache_key'])
+        self._supplementary()
 
     def trace(self, seed):
         url = _url(OA+'/https://doi.org/'+urllib.parse.quote(seed, safe='/'),
@@ -255,6 +343,9 @@ class Searches:
                     break
                 if axis == 'forward' and int(data['meta']['count']) <= page*self.size:
                     break
+                if page == self.plan['pages'] and (len(refs) if axis == 'backward'
+                        else int(data['meta']['count'])) > page*self.size:
+                    self.truncated.append(self.queries[-1]['cache_key'])
         self.queries[-1]['seed_references_available'] = len(refs)
 
     def finish(self, existing):
@@ -281,7 +372,7 @@ class Searches:
         missing = [axis for axis in AXES if not any(q['axis'] == axis for q in successful)]
         if not any(q['axis'] in ('backward','forward') for q in successful):
             missing.append('citation_tracing')
-        status = 'failed' if missing else 'partial' if self.failures else 'retrieved'
+        status = 'failed' if missing else 'partial' if self.failures or self.gaps else 'retrieved'
         waiting = {k:v for k,v in self.cooldowns.items() if k in self.skipped}
         if waiting:
             status = 'waiting'
@@ -292,6 +383,20 @@ class Searches:
                       queries=len(self.queries), records=sum(len(q.get('hits', [])) for q in successful),
                       distinct_dois=len(observed), rows_without_doi=len(self.rows)-len(observed),
                       coverage=checks, exhaustive=False, scientific_review_passed=False)
+        report['europe_pmc_windows'] = []
+        for axis in AXES:
+            for phrase in self.plan[axis]:
+                pages = [q for q in successful if q['provider'] == 'Europe PMC'
+                         and q['axis'] == axis and q['term'] == phrase]
+                count = sum(q['returned'] for q in pages)
+                available = int(pages[0]['total']) if pages else None
+                requested = self.size * self.plan['pages']
+                report['europe_pmc_windows'].append(dict(axis=axis, term=phrase,
+                    requested=requested, available=available, returned=count,
+                    complete=available is not None and count == min(requested, available)
+                    and all(int(q['total']) == available for q in pages)))
+        report['incomplete_paging'] = self.gaps
+        report['bounded_windows'] = self.truncated
         atomic_json(self.directory/'report.json', report)
         return report
 
@@ -342,9 +447,10 @@ def intake(rows, client=None, topic='', limit=15):
         if str(item.get('type','')).lower() in {'dataset','software','data set','posted-content','preprint'}:
             item['disposition'] = 'check_version_or_dataset'
             continue
-        if not any(p['provider'] in ('Crossref', 'Europe PMC') for p in item['origins']):
+        if not any(p['provider'] in ('Crossref', 'Europe PMC') and p['axis'] != 'rank_terms'
+                   for p in item['origins']):
             if (not client or not terms or score(item)<min(2,len(terms)) or limit <= 0
-                    or not any(p['provider']=='OpenAlex' for p in item['origins'])):
+                    or not any(p['provider']=='OpenAlex' or p['axis']=='rank_terms' for p in item['origins'])):
                 continue
             limit -= 1
             try:
@@ -355,6 +461,55 @@ def intake(rows, client=None, topic='', limit=15):
         yield {k:v for k,v in item.items() if k not in ('origins','in_input','possible_versions','disposition')}
 
 
+def compare_search(baseline, current, rows):
+    """Report incremental recovery on the original denominator, without known-item lookups."""
+    baseline = Path(baseline).resolve()
+    if baseline == Path(current).resolve():
+        raise ValueError('Use a separate baseline search directory')
+    prior = load(baseline/'plan.json')
+    old_queries = load(baseline/'queries.json')
+    report = load(baseline/'report.json')
+    new = load(Path(current)/'plan.json')
+    if report['status'] not in ('retrieved', 'partial') or prior['topic'] != new['topic']:
+        raise ValueError('Use a completed search of the same topic')
+    cohort = set(prior['existing'])
+    if not cohort or not cohort.issubset(new['existing']):
+        raise ValueError('The updated input must retain the baseline bibliography')
+    observed = {k for q in old_queries if q.get('status') == 'ok' for k in q.get('hits', [])}
+    before = cohort & observed
+    check = report['coverage']['input']
+    if before != set(check['matched']) or cohort-before != set(check['unmatched']):
+        raise ValueError('Inconsistent baseline coverage')
+    queries = load(Path(current)/'queries.json')
+    lookup = {q['cache_key']: q for q in queries if q['status'] == 'ok'}
+    seeds = {q['seed'] for q in queries if q['axis'] == 'seed'}
+    routes, targeted, gaps = {}, [], []
+    for doi in sorted(cohort-before):
+        record = rows.get(doi)
+        if not record:
+            gaps.append(doi)
+            continue
+        routes[doi] = []
+        for origin in record['origins']:
+            q = lookup[origin['request']]
+            if doi not in q['hits']:
+                raise ValueError('Origin not found in actual search results')
+            if doi in seeds or doi in urllib.parse.unquote(q['term']).lower():
+                continue
+            routes[doi].append({**origin, 'term':q['term'], 'page':q['page']})
+        if not routes[doi]:
+            routes.pop(doi)
+            targeted.append(doi)
+    delta = dict(total=len(cohort), baseline=len(before), cumulative=len(before)+len(routes),
+                 newly_recovered=routes, targeted_only=targeted, still_missing=gaps,
+                 baseline_only=sorted(before-rows.keys()),
+                 baseline_log_sha256=digest(baseline/'queries.json'),
+                 current_log_sha256=digest(Path(current)/'queries.json'),
+                 exhaustive=False, scientific_review_passed=False)
+    atomic_json(Path(current)/'comparison.json', delta)
+    return delta
+
+
 def main():
     from autonomous_review import RunLock
     parser = argparse.ArgumentParser()
@@ -362,6 +517,7 @@ def main():
     parser.add_argument('--job-directory', required=True, type=Path)
     parser.add_argument('--manuscript-path', type=Path)
     parser.add_argument('--search-plan', type=Path)
+    parser.add_argument('--compare-search', type=Path)
     parser.add_argument('--literature-path', action='append', type=Path, default=[])
     args = parser.parse_args()
     from fresh_preparation import input_files
@@ -376,8 +532,10 @@ def main():
         existing = {d for p in inputs for d in identifiers(text_document(p)[0])}
         options = json.loads(args.search_plan.read_text('utf-8-sig')) if args.search_plan else None
         client = ResearchClient(job/'cache')
-        report, _ = run_search(job, client, args.topic, existing, options,
+        report, rows = run_search(job, client, args.topic, existing, options,
                                digest(args.manuscript_path) if args.manuscript_path else '')
+        if args.compare_search and report['status'] in ('partial', 'retrieved'):
+            compare_search(args.compare_search, job, rows)
         print(json.dumps({**report, 'directory':str(job)}, ensure_ascii=True))
         return 2 if report['status']=='waiting' else int(report['status']=='failed')
 

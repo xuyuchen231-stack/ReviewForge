@@ -23,7 +23,10 @@ def download(url):
     except ValueError as exc:
         if 'rejected' in str(exc):raise
     request=urllib.request.Request(url,headers={'User-Agent':'ReviewForge/1.0 (primary literature acquisition)','Accept':'application/pdf, application/json'})
-    with urllib.request.urlopen(request,timeout=25) as response:
+    # Full-text search can be slow even for one small metadata page.
+    timeout = 80 if (host == 'www.ebi.ac.uk' and
+                     parsed.path == '/europepmc/webservices/rest/search') else 25
+    with urllib.request.urlopen(request,timeout=timeout) as response:
         data=response.read(MAX_BYTES+1)
     if len(data)>MAX_BYTES:raise ValueError('Primary source exceeds acquisition byte limit')
     return data

@@ -182,6 +182,8 @@ New topic reviews now run broad discovery, independent validation and counterevi
 .\reviewforge-runtime\Run-ReviewForge.ps1 -SearchOnly -Topic "Hybrid modelling of microbial fermentation" -ManuscriptPath .\main.tex -JobDirectory .\search-audit
 ```
 
+Pass `-CompareSearch .\search-audit\literature_search` in a new `-SearchOnly` job to measure additional hits against the original bibliography. Configure title, repository and deeper ranking queries in `-SearchPlan`. See the [coverage guide](reviewforge/references/literature-search.md#diagnose-missing-bibliography-entries).
+
 ## Research workflow
 
 ```text
