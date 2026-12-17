@@ -19,4 +19,6 @@ A translation or export request keeps its existing scope. Reuse accepted text an
 
 Both modules preserve evidence provenance, units, uncertainty, limitations, and authorship information. Apply the target venue's requirements or explicit user requirements. Keep manuscript-specific thresholds in their modules. Use source verification for empirical claims and rendered checks for layout. Reuse accepted content and review only changes or new properties that need verification.
 
+For literature reviews and updates, use the [search and coverage procedure](references/literature-search.md) after scoping and before synthesis. Keep article eligibility for method comparison separate from the eligibility of its validation data.
+
 [Offline regression](references/offline-regression.md) describes the paired acceptance/rejection cases and the local PDF and numerical-evidence check. Run these checks on relevant changes before considering another provider review.

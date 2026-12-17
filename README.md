@@ -67,7 +67,7 @@ The included example workflow targets **hybrid modeling of microbial fermentatio
 
 | Capability | Implementation |
 | --- | --- |
-| Literature discovery | Searches OpenAlex and cross-checks DOI registration through Crossref |
+| Literature discovery | Searches Crossref, Europe PMC and DataCite, traces citations in OpenAlex and records benchmark misses |
 | Reference management | Deduplicated metadata, BibTeX export, search trace and citation-count audit |
 | Multi-model collaboration | Configurable writer and independent reviewer via a compatible API provider |
 | Manuscript editing | Section-by-section revision while protecting LaTeX structure and the original |
@@ -173,6 +173,14 @@ Run a supported original study from PowerShell, in `reviewforge-runtime`:
 Install `requirements-research.txt` and `requirements-preview.txt` and put XeLaTeX on PATH. The [PlantGrowth manifest](reviewforge-runtime/examples/plantgrowth-study.json) shows the input format. The offline workflow analyzes an independent-group continuous endpoint and produces an English manuscript PDF, an Overleaf ZIP, a vector figure and machine-readable analysis. The [original research module](reviewforge/references/original-research.md) describes the supported design and outputs.
 
 The Skill helps structure research, evidence assessment and manuscript critique **within a conversation**. It does not itself execute a local Windows program or continue working after the conversation ends. Use the Runtime for local unattended processing.
+
+## Search an existing review
+
+New topic reviews now run broad discovery, independent validation and counterevidence searches, citation tracing and DOI coverage checks before writing. Use the [search guide](reviewforge/references/literature-search.md) for synonyms, withheld benchmarks and coverage limits. To audit a manuscript locally without launching a writing run or requiring a model key, use the command below. Only the public search terms and citation identifiers are sent to academic services.
+
+```powershell
+.\reviewforge-runtime\Run-ReviewForge.ps1 -SearchOnly -Topic "Hybrid modelling of microbial fermentation" -ManuscriptPath .\main.tex -JobDirectory .\search-audit
+```
 
 ## Research workflow
 

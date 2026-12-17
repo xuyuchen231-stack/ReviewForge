@@ -37,9 +37,12 @@ def _input(topic,literature_paths,manuscript_path,env_file):
         'paid_models':False,'email':False,'shutdown':False,'window_mode':'until_complete'}
 
 
-def prepare(job_directory,topic,literature_paths=(),manuscript_path=None,env_file=None):
+def prepare(job_directory,topic,literature_paths=(),manuscript_path=None,env_file=None,search_plan=None):
     job=Path(job_directory).resolve();job.mkdir(parents=True,exist_ok=True)
     invocation=_input(topic,literature_paths,manuscript_path,env_file)
+    if search_plan:
+        from review_search import search_plan as freeze_plan
+        invocation['search_plan']=freeze_plan(topic,json.loads(Path(search_plan).read_text('utf-8-sig')))
     with RunLock(job/'fresh_entry.lock'):
         pointer=job/'fresh_entry.json'
         if pointer.exists():
@@ -91,7 +94,8 @@ def run_prepared(launch_directory):
             while True:
                 try:
                     research=prepare_sources(launch,invocation['topic'],
-                        literature_paths=invocation['literature_paths'],manuscript_path=invocation['manuscript_path'])
+                        literature_paths=invocation['literature_paths'],manuscript_path=invocation['manuscript_path'],
+                        search_plan=invocation.get('search_plan'))
                     break
                 except ResearchCooldown as cooldown:
                     wait_until(cooldown.retry_not_before_epoch,launch/'status.json')
@@ -120,9 +124,10 @@ def main():
     parser.add_argument('command',choices=['prepare','run'])
     parser.add_argument('--job-directory',required=True);parser.add_argument('--topic',required=True)
     parser.add_argument('--literature-path',action='append',default=[]);parser.add_argument('--manuscript-path')
+    parser.add_argument('--search-plan')
     parser.add_argument('--env-file');args=parser.parse_args()
     result=globals()[args.command](args.job_directory,topic=args.topic,literature_paths=args.literature_path,
-        manuscript_path=args.manuscript_path,env_file=args.env_file)
+        manuscript_path=args.manuscript_path,env_file=args.env_file,search_plan=args.search_plan)
     print(json.dumps(result,ensure_ascii=True),flush=True)
 
 
